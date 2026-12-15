@@ -47,6 +47,19 @@ type Assessment struct {
 	// confirmed finding: these headers do not show the installed updates.
 	Exposures []string
 	Detail    string
+	// assumedDetail is Detail with the "not confirmed" conclusion replaced by
+	// the --assume-confirmed wording. It is empty when no exposure was seen.
+	assumedDetail string
+}
+
+// DetailFor returns the response detail. When assumed is true, it says the
+// exposure is counted as confirmed by --assume-confirmed instead of saying it
+// is not confirmed.
+func (a Assessment) DetailFor(assumed bool) string {
+	if assumed && a.assumedDetail != "" {
+		return a.assumedDetail
+	}
+	return a.Detail
 }
 
 // Label is a short product string for the text report.
@@ -146,13 +159,13 @@ func Assess(h http.Header) Assessment {
 	switch {
 	case a.ASPNETFramework:
 		a.Verdict = VerdictCandidate
-		a.Detail = candidateDetail
+		a.Detail, a.assumedDetail = withConclusion(candidatePrefix, candidateSuffix, notConfirmedHost, assumedHost)
 	case serverIsIIS && a.ASPNETCore:
 		a.Verdict = VerdictIISOnly
-		a.Detail = iisCoreDetail
+		a.Detail, a.assumedDetail = withConclusion(iisCorePrefix, "", notConfirmedFinding, assumedFinding)
 	case a.IIS:
 		a.Verdict = VerdictIISOnly
-		a.Detail = iisOnlyDetail
+		a.Detail, a.assumedDetail = withConclusion(iisOnlyPrefix, "", notConfirmedFinding, assumedFinding)
 	case a.ASPNETCore:
 		a.Verdict = VerdictNotIIS
 		a.Detail = coreOnlyDetail
@@ -186,25 +199,43 @@ func poweredBy(value string) (framework bool, core bool) {
 	return framework, core
 }
 
-const candidateDetail = "Microsoft IIS and ASP.NET Framework markers were seen. " +
+const candidatePrefix = "Microsoft IIS and ASP.NET Framework markers were seen. " +
 	"CVE-2026-142748 is an unauthenticated remote code execution issue in that product stack when the 2026-12-08 .NET Framework security update is missing. " +
-	"CVE-2026-105519 is a separate IIS path-equivalence issue fixed by the 2026-12-10 Windows security update. " +
-	"This scanner does not send an exploit request, so the host is not confirmed vulnerable. " +
-	"X-AspNet-Version identifies the CLR family, not the patch level. " +
+	"CVE-2026-105519 is a separate IIS path-equivalence issue fixed by the 2026-12-10 Windows security update. "
+
+const candidateSuffix = "X-AspNet-Version identifies the CLR family, not the patch level. " +
 	"The Server header does not show whether the Windows update is installed."
 
-const iisOnlyDetail = "Microsoft IIS was identified, but ASP.NET Framework markers were not seen. " +
+const iisOnlyPrefix = "Microsoft IIS was identified, but ASP.NET Framework markers were not seen. " +
 	"CVE-2026-142748 applies to IIS hosting ASP.NET Framework and is not indicated by this response. " +
 	"Missing markers can also mean the headers were removed. " +
 	"CVE-2026-105519 affects IIS itself and is fixed by the 2026-12-10 Windows security update. " +
-	"This response does not show whether that update is installed. " +
-	"This scanner does not send an exploit request, so the finding is not confirmed."
+	"This response does not show whether that update is installed. "
 
-const iisCoreDetail = "Microsoft IIS was identified together with ASP.NET Core markers, not ASP.NET Framework. " +
+const iisCorePrefix = "Microsoft IIS was identified together with ASP.NET Core markers, not ASP.NET Framework. " +
 	"CVE-2026-142748 targets ASP.NET Framework on IIS and is not indicated by this response. " +
 	"CVE-2026-105519 affects IIS itself and is fixed by the 2026-12-10 Windows security update. " +
-	"This response does not show whether that update is installed. " +
-	"This scanner does not send an exploit request, so the finding is not confirmed."
+	"This response does not show whether that update is installed. "
+
+// The conclusion depends on whether --assume-confirmed counted the exposure.
+const (
+	notConfirmedHost    = "This scanner does not send an exploit request, so the host is not confirmed vulnerable."
+	assumedHost         = "This host is counted as confirmed because --assume-confirmed was set; that is a test assumption, not proof that the security update is missing."
+	notConfirmedFinding = "This scanner does not send an exploit request, so the finding is not confirmed."
+	assumedFinding      = "This finding is counted as confirmed because --assume-confirmed was set; that is a test assumption, not proof that the security update is missing."
+)
+
+// withConclusion joins a detail prefix, its confirmation conclusion, and an
+// optional suffix. It returns both the normal and the assumed wording.
+func withConclusion(prefix, suffix, notConfirmed, assumed string) (detail, assumedDetail string) {
+	detail = prefix + notConfirmed
+	assumedDetail = prefix + assumed
+	if suffix != "" {
+		detail += " " + suffix
+		assumedDetail += " " + suffix
+	}
+	return detail, assumedDetail
+}
 
 const notIISDetail = "An HTTP service responded, and Microsoft IIS was not identified. " +
 	"CVE-2026-142748 and CVE-2026-105519 are not indicated by this response."

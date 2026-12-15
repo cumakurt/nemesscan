@@ -444,20 +444,20 @@ func fingerprintOpen(ctx context.Context, j job, connectTimeout, httpTimeout tim
 	res.Verdict = assessed.Verdict
 	res.Exposures = assessed.Exposures
 	res.Detail = assessed.Detail
-	applyAssumption(&res, assumeConfirmed)
+	applyAssumption(&res, assumeConfirmed, assessed.DetailFor(true))
 	return res
 }
 
 // applyAssumption marks a header exposure as confirmed for test and lab runs.
-// The header detection cannot prove that the update is missing, so the detail
-// says the confirmation is an assumption.
-func applyAssumption(res *EndpointResult, assumeConfirmed bool) {
+// The detail said the host is not confirmed, so it is replaced by the wording
+// that names --assume-confirmed as the source of the confirmation.
+func applyAssumption(res *EndpointResult, assumeConfirmed bool, assumedDetail string) {
 	if !assumeConfirmed || len(res.Exposures) == 0 {
 		return
 	}
 	res.Confirmed = true
 	res.AssumedConfirmed = true
-	res.Detail += " --assume-confirmed was set, so this host is counted as confirmed for testing. The response headers still do not prove that the security update is missing."
+	res.Detail = assumedDetail
 }
 
 func baseResult(j job) EndpointResult {

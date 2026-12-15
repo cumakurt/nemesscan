@@ -163,6 +163,39 @@ func TestExposureCVEs(t *testing.T) {
 	}
 }
 
+func TestDetailForAssumeConfirmed(t *testing.T) {
+	h := http.Header{}
+	h.Set("Server", "Microsoft-IIS/10.0")
+	h.Set("X-AspNet-Version", "4.0.30319")
+	got := Assess(h)
+	if got.DetailFor(false) != got.Detail {
+		t.Fatal("DetailFor(false) must return the normal detail")
+	}
+	assumed := got.DetailFor(true)
+	if strings.Contains(assumed, "not confirmed") {
+		t.Fatalf("assumed detail still says the host is not confirmed: %s", assumed)
+	}
+	if !strings.Contains(assumed, "--assume-confirmed") {
+		t.Fatalf("assumed detail does not name the switch: %s", assumed)
+	}
+	if !strings.Contains(assumed, "X-AspNet-Version identifies the CLR family") {
+		t.Fatalf("assumed detail lost the header caveat: %s", assumed)
+	}
+
+	iis := http.Header{}
+	iis.Set("Server", "Microsoft-IIS/10.0")
+	only := Assess(iis)
+	onlyAssumed := only.DetailFor(true)
+	if strings.Contains(onlyAssumed, "not confirmed") || !strings.Contains(onlyAssumed, "--assume-confirmed") {
+		t.Fatalf("iis-only assumed detail: %s", onlyAssumed)
+	}
+
+	plain := Assess(http.Header{})
+	if plain.DetailFor(true) != plain.Detail {
+		t.Fatal("a response without an exposure has no assumption wording")
+	}
+}
+
 func TestCandidateDetailDoesNotClaimAConfirmedHit(t *testing.T) {
 	h := http.Header{}
 	h.Set("Server", "Microsoft-IIS/10.0")

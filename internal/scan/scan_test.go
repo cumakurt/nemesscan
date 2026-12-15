@@ -177,6 +177,9 @@ func TestRunAssumeConfirmedMarksExposureCandidates(t *testing.T) {
 	if !hit.Confirmed || !hit.AssumedConfirmed || !strings.Contains(hit.Detail, "--assume-confirmed") {
 		t.Fatalf("exposure candidate was not marked assumed: %+v", hit)
 	}
+	if strings.Contains(hit.Detail, "not confirmed") {
+		t.Fatalf("assumed detail contradicts the confirmed flag: %s", hit.Detail)
+	}
 	miss := byPort[portOf(t, nginx.URL)]
 	if miss.Confirmed || miss.AssumedConfirmed {
 		t.Fatalf("non-IIS response was confirmed: %+v", miss)
