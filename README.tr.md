@@ -2,13 +2,80 @@
 
 [English](README.md)
 
+> **Kullanmadan önce yasal bildirimi okuyun.** nemesscan yalnızca önceden yazılı
+> izin aldığınız sistemlerde kullanılabilir. Kullanımdan, gönderilen her
+> komuttan ve doğacak her türlü zarardan sorumluluk tamamen kullanıcıya — aracı
+> çalıştıran kişiye — aittir, yazara değil.
+
 Microsoft IIS ve IIS üzerinde ASP.NET Framework arar. Varsayılan olarak yalnızca `GET /` gönderir ve istismar isteği göndermez.
 
 `--poc enable` isteğe bağlı bir `CVE-2026-142748` kontrolü ekler. IIS ve ASP.NET Framework olarak görünen bir uçta o CVE'nin istek zincirini gönderir, hedefte `whoami` çalıştırır ve hesap adını geri okur. Bir konak yalnızca tam bir hesap adı döndüğünde `affected` olarak listelenir. `--cmd "<komut>"` eklerseniz `whoami` yerine o komut çalışır ve çıktısı konak başına yazdırılır. `--poc enable` verilmedikçe hiçbir şey gönderilmez. Bu bir istismar isteğidir: yalnızca sahibi olduğunuz veya yazılı izin aldığınız sistemlerde kullanın.
 
 `CVE-2026-142748`, IIS ve ASP.NET Framework işaretleri birlikte görüldüğünde sayılır. `CVE-2026-105519`, Microsoft IIS kendisi tanındığında sayılır. Her iki sayım da exposure candidate kaydıdır, kesin bulgu değildir. Başlıklar 2026-12-08 .NET Framework güncellemesinin veya 2026-12-10 Windows güncellemesinin kurulu olup olmadığını göstermez. `X-AspNet-Version` CLR ailesidir, yama seviyesi değildir.
 
-Yalnızca izin verilen sistemleri tarayın.
+## Yasal bildirim
+
+**Bu bildirim kullanım koşuludur.** nemesscan yazılımını indiren, kopyalayan, derleyen, çalıştıran veya dağıtan her gerçek ve tüzel kişi için bağlayıcıdır.
+
+### 1. Yalnızca izinli sistemlerde kullanım zorunludur
+
+nemesscan yalnızca, sistem sahibinden **önceden yazılı izin** aldığınız sistemlerde kullanılabilir. Yazılı izin; kapsamdaki sistemleri, adres aralıklarını ve portları, izin verilen test zaman aralığını ve izin verilen eylemleri — `--poc enable` istismar zincirinin gönderilmesine izin verilip verilmediği dahil — açıkça belirtmeli ve bu izni verme yetkisi olan kişi tarafından imzalanmalıdır.
+
+Bir IP adresi izin değildir. Açık bir port, çalışan bir servis, bir ürün başlığı, bir DNS kaydı veya "herkese açık" görünen bir sunucu izin değildir. Bir kapsam için alınan izin başka bir kapsama yayılmaz. Olağan biçimler; imzalı sızma testi sözleşmesi, iş mektubu (engagement letter), test kuralları belgesi (rules of engagement) veya hedefi tam olarak kapsayan yayımlanmış bir bug bounty kapsamıdır.
+
+Hedefi kapsayan bir belge gösteremiyorsanız izniniz yoktur.
+
+### 2. Yasak kullanımlar
+
+nemesscan'i asla şunlar için kullanmayın:
+
+- izinli olmadığınız bir sisteme erişmek, yoklamak, taramak veya saldırmak;
+- erişme yetkiniz olmayan veriyi okumak, kopyalamak, değiştirmek, silmek veya dışarı sızdırmak;
+- herhangi bir sistemin hizmet kalitesini düşürmek, kesintiye uğratmak veya hizmet dışı bırakmak, üretim iş yükünü kesmek;
+- sahipliğini doğrulamadan kendinize ait sandığınız bir sistemi test etmek — paylaşımlı barındırma, bulut hesapları, reseller alanları ve yönetilen hizmetler genellikle başkasına aittir;
+- suç, intikam veya yıkım amacına hizmet etmek;
+- kimliğinizi gizlemek, kaynak adresi taklit etmek veya izini kaybettirmek için trafiği üçüncü bir taraf üzerinden geçirmek.
+
+### 3. `--poc enable` bir kontrol değil, istismardır
+
+`--poc enable`, `CVE-2026-142748` için gerçek bir istismar zinciri gönderir; `--poc enable --cmd` ise hedefte isteğe bağlı bir komut çalıştırır. Hazırlıksız, güncellenmemiş veya üretim bir sistemde bu; uygulama havuzunu geri dönüştürebilir, hata kayıtları bırakabilir, EDR veya SOC alarmı tetikleyebilir ya da canlı bir saldırı olarak ele alınabilir. Yalnızca yazılı izniniz bu CVE'nin istismarına açıkça izin veriyorsa kullanın ve `--cmd` olmadan `--poc enable` tercih edin; sabit `whoami` kontrolü veri değiştirmeden kod yürütmeyi kanıtlar.
+
+### 4. Sorumluluk tamamen kullanıcıya aittir
+
+Kullanıcı (operatör), nemesscan'i çalıştıran gerçek veya tüzel kişidir. Aşağıdaki konularda sorumluluk münhasıran ve tamamen kullanıcıya aittir:
+
+- izni almak, izni okumak ve kapsamı içinde kalmak;
+- gönderilen her istek, çalıştırılan veya denenmiş her komut ve bunların sonucu;
+- veri kaybı, bozulmuş durum, hizmet kesintisi, kesinti maliyeti, açığa çıkan bilgi ve üçüncü taraf talepleri dahil her türlü doğrudan veya dolaylı zarar;
+- kullanıcının bulunduğu ülke ve hedefin bulunduğu ülke hukuku dahil tüm yürürlükteki mevzuata uyum;
+- gizlilik, veri işleme koşulları ve sistem sahibine veya bir denetim otoritesine bildirim yükümlülükleri gibi sözleşmesel yükümlülüklere uyum;
+- hedef çıktısını — hesap adları, komut çıktısı, konak bilgileri — yürürlükteki veri koruma hukukuna uygun olarak toplamak, saklamak, iletmek ve silmek.
+
+Yazar ve telif hakkı sahibi kullanıcı değildir. Yazar hedefleri seçmez, kullanımı yönlendirmez, sonuçları almaz ve kullanıcının yazılımla ne yaptığı üzerinde denetim sahibi değildir. **nemesscan'in kullanımına ilişkin sorumluluk, yazan kişiye değil, kullanan kişiye aittir.**
+
+Kullanıcı; bu yazılımı kullanmasından, yanlış kullanmasından veya dağıtmasından ya da bu bildirimi ihlal etmesinden doğan her türlü talep, dava, zarar ve masrafı — makul avukatlık ücretleri dahil — yazara ve telif hakkı sahibine karşı tazmin etmeyi ve sorumluluktan berî kılmayı kabul eder.
+
+### 5. Garanti yoktur
+
+nemesscan "olduğu gibi" sunulur; ticari elverişlilik, belirli bir amaca uygunluk, doğruluk ve ihlal etmeme dahil hiçbir açık veya örtük garanti verilmez.
+
+Sonuçlar her iki yönde de yanlış olabilir. Yanıt başlıkları hangi güncellemelerin kurulu olduğunu kanıtlamaz; bu yüzden sayılan bir konak zaten yamalı olabilir. `--poc enable` çalışması zafiyetli bir konakta başarısız olabilir: iniş sayfası listesi o sürümü kapsamıyorsa, webroot `C:` sürücüsünde değilse, `targetFramework` 4.6.2 veya üstündeyse ya da bir filtre isteği engelliyorsa. Başarısız kontrol, konağın güvenli olduğunu kanıtlamaz. Bir güvenlik kararını, uyumluluk beyanını veya hukuki sonucu yalnızca bu araca dayandırmayın.
+
+### 6. Sorumluluğun sınırlandırılması
+
+Yürürlükteki hukukun izin verdiği azami ölçüde, yazar ve telif hakkı sahibi; bu yazılımın kullanımından, yanlış kullanımından, kullanılamamasından veya dağıtılmasından doğan doğrudan, dolaylı, arızi, özel, sonuçsal veya cezai nitelikli zararlardan, kâr kaybından, veri kaybından, iş kesintisinden, itibar zararından veya hukuki masraflardan, bu tür bir zarar olasılığı kendisine bildirilmiş olsa dahi sorumlu değildir.
+
+Sorumluluğun hukuken bertaraf edilemediği hâllerde sorumluluk, kullanıcının bu yazılım için fiilen ödediği tutarla — ki bu sıfırdır — sınırlıdır.
+
+### 7. Cezai ve hukuki riskler
+
+Bir bilişim sistemine izinsiz erişim ve sistemde veya verilerde bozma, çoğu ülkenin hukukunda suçtur. Örnekler: ABD Bilgisayar Dolandırıcılığı ve Kötüye Kullanım Yasası (CFAA), Birleşik Krallık Computer Misuse Act 1990 ve Türkiye'de 5237 sayılı Türk Ceza Kanunu'nun 243 ve 244. maddeleri. Bunlara ek olarak hukuk davaları, ihtiyati tedbir, tazminat ve sözleşme cezaları gündeme gelebilir. "Sadece tarıyordum", "port açıktı" ve "kapsamı bilmiyordum" savunma değildir.
+
+nemesscan bir sertifika, denetim görüşü veya hukuki değerlendirme değildir. Bir bulgunun bildirilmesi sorumluluğu yazara aktarmaz.
+
+### 8. Kabul
+
+nemesscan'i indirmek, kopyalamak, derlemek, çalıştırmak veya dağıtmak; bu bildirimi okuduğunuz, anladığınız ve bütünüyle kabul ettiğiniz anlamına gelir. Bildirimin herhangi bir bölümü sizin için kabul edilemezse veya kullanımınızın izinli olduğunu teyit edemiyorsanız yazılımı kullanmayın ve elinizdeki tüm kopyaları silin.
 
 ## Bulgular
 
@@ -48,6 +115,8 @@ Cuma KURT <cumakurt@gmail.com>
 Copyright (C) 2026 Cuma KURT
 
 nemesscan, GNU Affero Genel Kamu Lisansı sürüm 3 veya daha sonraki bir sürüm ile özgür yazılımdır. Tam metin [LICENSE](LICENSE) dosyasındadır.
+
+Lisans yalnızca bu yazılıma ilişkin hakları verir. Hiçbir sistemi test etme izni vermez ve yukarıdaki yasal bildirimde anlatılan iznin yerine geçmez. Bir sistemi test etme izni o sistemin sahibinden alınmalıdır ve bu lisanstan ayrıdır.
 
 ## Kurulum
 

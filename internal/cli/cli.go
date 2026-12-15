@@ -107,7 +107,10 @@ and a child application needs --base-path. Without --poc enable the report has
 no affected value and no command is sent. This sends an exploit request; use
 it only on systems you own or are written-authorized to test.
 
-Scan only systems you are allowed to test.
+Scan only systems for which you hold prior written authorization. The full
+legal notice is in README.md: responsibility for the use, for every command
+sent, and for any resulting damage rests entirely with the operator, not with
+the author.
 
 `)
 		fs.PrintDefaults()

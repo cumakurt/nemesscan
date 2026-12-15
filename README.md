@@ -2,13 +2,80 @@
 
 [Türkçe](README.tr.md)
 
+> **Read the legal notice before use.** nemesscan may be used only on systems
+> for which you hold prior written authorization. Responsibility for the use,
+> for every command sent, and for any resulting damage rests entirely with the
+> operator — the person who runs the tool — and not with the author.
+
 nemesscan looks for Microsoft IIS and for ASP.NET Framework on IIS. By default it sends only `GET /` and no exploit request.
 
 `--poc enable` adds an opt-in check for `CVE-2026-142748`. On an endpoint that looks like IIS with ASP.NET Framework it sends the request chain for that CVE, runs `whoami` on the target, and reads the account name back. A host is listed as `affected` only when a complete account name returns. Add `--cmd "<command>"` to run another command instead and print its output per host. Nothing is sent unless `--poc enable` is on. This is an exploit request: use it only on systems you own or are written-authorized to test.
 
 `CVE-2026-142748` is counted when IIS and ASP.NET Framework markers are both present. `CVE-2026-105519` is counted when Microsoft IIS itself is identified. Both counts are exposure candidates, not confirmed findings. Headers do not show whether the 2026-12-08 .NET Framework update or the 2026-12-10 Windows update is installed. `X-AspNet-Version` is the CLR family, not a patch level.
 
-Scan only systems you are allowed to test.
+## Legal notice
+
+**This notice is a condition of use.** It applies to every person and organization that downloads, copies, builds, runs, or distributes nemesscan.
+
+### 1. Authorized use is mandatory
+
+nemesscan may be used only on systems for which you hold prior written authorization from the system owner. Written authorization should identify the systems, address ranges and ports in scope, the permitted test window, and the actions that are allowed — including whether the `--poc enable` exploit chain may be sent — and should be signed by someone with authority to grant it.
+
+An IP address is not permission. A reachable port, an open service, a product banner, a DNS entry, or a "public" host is not permission. Authorization for one scope does not extend to another. The usual forms are a signed penetration-test contract, an engagement letter, a rules-of-engagement document, or a published bug-bounty scope that covers the exact target.
+
+If you cannot produce a document that covers the target, you do not have authorization.
+
+### 2. Prohibited use
+
+Never use nemesscan to:
+
+- access, probe, scan, or attack any system you are not authorized to test;
+- read, copy, alter, delete, or exfiltrate data you are not authorized to access;
+- degrade, disrupt, or deny service to any system, or interrupt a production workload;
+- test a system you merely assume to be yours without verifying ownership — shared hosting, cloud accounts, reseller spaces, and managed services usually belong to someone else;
+- support any criminal, retaliatory, or destructive purpose;
+- conceal your identity, forge a source address, or route traffic through a third party to avoid attribution.
+
+### 3. `--poc enable` is an exploit, not a check
+
+`--poc enable` sends a real exploit chain for `CVE-2026-142748`, and `--poc enable --cmd` runs an arbitrary command on the target. On an unprepared, unpatched, or production system this can recycle an application pool, leave error records, trigger an EDR or SOC alert, or be handled as a live intrusion. Only use it where your written authorization explicitly permits exploitation of this CVE, and prefer `--poc enable` without `--cmd` because the fixed `whoami` check proves execution without changing data.
+
+### 4. Responsibility rests entirely with the operator
+
+The operator is the natural or legal person who runs nemesscan. The operator is solely and fully responsible for:
+
+- obtaining authorization, reading it, and staying inside its scope;
+- every request sent, every command executed or attempted, and its result;
+- any direct or indirect damage, including data loss, corrupted state, service interruption, downtime cost, disclosed information, and third-party claims;
+- compliance with all applicable law in the operator's jurisdiction and in the target's jurisdiction;
+- compliance with contractual duties such as confidentiality, data-processing terms, and notification duties towards the system owner or a regulator;
+- collecting, storing, transmitting, and deleting target output — account names, command output, host details — under the applicable data-protection law.
+
+The author and copyright holder is not the operator. The author does not choose the targets, does not direct the use, does not receive the results, and has no control over what the operator does with the software. Responsibility for the use of nemesscan belongs to the person who uses it, not to the person who wrote it.
+
+The operator agrees to indemnify and hold harmless the author and copyright holder against any claim, demand, action, loss, or cost — including reasonable legal fees — arising from the operator's use, misuse, or distribution of this software or from the operator's breach of this notice.
+
+### 5. No warranty
+
+nemesscan is provided "as is", without any express or implied warranty, including merchantability, fitness for a particular purpose, accuracy, and non-infringement.
+
+Results can be wrong in both directions. Response headers do not prove which updates are installed, so a counted host may already be patched. A `--poc enable` run can fail on a vulnerable host because the landing page list does not cover that build, because the webroot is not on the `C:` drive, because `targetFramework` is 4.6.2 or later, or because a filter blocks the request. A failed check does not prove a host is safe. Do not base a security decision, a compliance statement, or a legal conclusion on this tool alone.
+
+### 6. Limitation of liability
+
+To the maximum extent permitted by applicable law, the author and copyright holder are not liable for any direct, indirect, incidental, special, consequential, or punitive damage, nor for lost profits, lost data, business interruption, reputational harm, or legal costs, arising from the use, misuse, inability to use, or distribution of this software, even if advised of the possibility of such damage.
+
+Where liability cannot be excluded by law, it is limited to the amount the operator actually paid for this software, which is zero.
+
+### 7. Criminal and civil exposure
+
+Unauthorized access to a computer system, and interference with a system or its data, is a criminal offence in most jurisdictions. Examples include the U.S. Computer Fraud and Abuse Act, the U.K. Computer Misuse Act 1990, and, in Türkiye, Articles 243 and 244 of the Turkish Criminal Code (TCK 5237). Civil claims, injunctions, damages, and contractual penalties can follow in addition. "I was only scanning", "the port was open", and "I did not know the scope" are not defences.
+
+nemesscan is not a certification, an audit opinion, or a legal assessment. Reporting a finding does not transfer responsibility to the author.
+
+### 8. Acceptance
+
+Downloading, copying, building, running, or distributing nemesscan means you have read this notice, understood it, and accepted it in full. If any part is unacceptable to you, or if you cannot confirm that your use is authorized, do not use the software and delete every copy you hold.
 
 ## Findings
 
@@ -48,6 +115,8 @@ Cuma KURT <cumakurt@gmail.com>
 Copyright (C) 2026 Cuma KURT
 
 nemesscan is free software under the GNU Affero General Public License, version 3 or any later version. The full text is in [LICENSE](LICENSE).
+
+The license grants rights to this software only. It does not grant permission to test any system, and it does not replace the authorization described in the legal notice above. Permission to test a system must come from that system's owner and is separate from this license.
 
 ## Install
 
