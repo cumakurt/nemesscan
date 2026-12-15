@@ -2,3 +2,4 @@
 /nemesscan-detected-*.txt
 /nemesscan-affected-*.txt
 /__pycache__/
+/NemesIIS-CVE-2026-142748-EN.py
