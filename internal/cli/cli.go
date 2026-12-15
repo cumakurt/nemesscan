@@ -44,9 +44,11 @@ func Parse(args []string, stderr io.Writer) (Config, error) {
 		fmt.Fprintf(stderr, `nemesscan detects exposed Microsoft IIS and ASP.NET Framework hosts.
 
 The scanner connects to TCP ports, then sends GET / when a port is open.
-If the response identifies IIS together with ASP.NET Framework, CVE-2026-142748
-is reported as possible and not confirmed. This program does not send an
-exploit request and cannot see whether the security update is installed.
+IIS together with ASP.NET Framework is an exposure candidate for
+CVE-2026-142748. Any identified IIS service is an exposure candidate for
+CVE-2026-105519. Neither finding is confirmed. This program does not send
+an exploit request. Response headers do not show whether the 2026-12-08
+.NET Framework update or the 2026-12-10 Windows update is installed.
 
 Developer: Cuma KURT <cumakurt@gmail.com>
 https://github.com/cumakurt/nemesscan

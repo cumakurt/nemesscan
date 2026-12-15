@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"nemesscan/internal/fingerprint"
@@ -19,7 +20,7 @@ import (
 
 const (
 	name = "nemesscan/1.0"
-	cve  = "CVE-2026-142748"
+	cve  = fingerprint.CVEFramework
 	// screenListLimit is the largest affected list that stays only on screen.
 	// A longer list is also written to a file.
 	screenListLimit = 10
@@ -28,6 +29,7 @@ const (
 type document struct {
 	Scanner      string                `json:"scanner"`
 	CVE          string                `json:"cve"`
+	CVEs         []string              `json:"cves"`
 	ExploitProbe bool                  `json:"exploit_probe"`
 	Hosts        int64                 `json:"hosts"`
 	FullResults  bool                  `json:"full_results"`
@@ -100,6 +102,7 @@ func snapshot(summary scan.Summary, affectedFile string) view.Snapshot {
 		HTTP:            summary.Counts.HTTP,
 		IIS:             summary.Counts.IIS,
 		Candidates:      summary.Counts.Candidates,
+		CVE105519:       summary.Counts.CVE105519,
 		Confirmed:       summary.Counts.Confirmed,
 		Affected:        int64(len(hosts)),
 		ConfirmedAddrs:  addrs,
@@ -124,9 +127,29 @@ func confirmedHosts(summary scan.Summary) []string {
 }
 
 func detectedHosts(summary scan.Summary) []string {
-	return hostsWhere(summary, func(res scan.EndpointResult) bool {
-		return res.Verdict == fingerprint.VerdictCandidate
-	})
+	hosts := make([]string, 0)
+	for _, res := range summary.Results {
+		ids := exposureIDs(res)
+		if len(ids) == 0 {
+			continue
+		}
+		hosts = append(hosts, net.JoinHostPort(res.IP, strconv.Itoa(res.Port))+"  exposure_candidate  "+strings.Join(ids, ","))
+	}
+	return hosts
+}
+
+func exposureIDs(res scan.EndpointResult) []string {
+	if len(res.Exposures) > 0 {
+		return res.Exposures
+	}
+	switch res.Verdict {
+	case fingerprint.VerdictCandidate:
+		return []string{fingerprint.CVEFramework, fingerprint.CVEIISPath}
+	case fingerprint.VerdictIISOnly:
+		return []string{fingerprint.CVEIISPath}
+	default:
+		return nil
+	}
 }
 
 func hostsWhere(summary scan.Summary, keep func(scan.EndpointResult) bool) []string {
@@ -182,14 +205,11 @@ func WriteAffectedFile(dir string, summary scan.Summary) (string, error) {
 // Fewer than or equal to 10 stay on the status line. The path is absolute.
 // An empty path means the list was left on screen only.
 func WriteDetectedFile(dir string, summary scan.Summary) (string, error) {
-	lines := make([]string, 0)
-	for _, addr := range detectedHosts(summary) {
-		lines = append(lines, addr+"  exposure_candidate")
-	}
+	lines := detectedHosts(summary)
 	if len(lines) <= screenListLimit {
 		return "", nil
 	}
-	return writeListFile(dir, "nemesscan-detected", "# CVE-2026-142748 exposure candidates", "# Found before the scan was cancelled. These are not confirmed findings.", lines)
+	return writeListFile(dir, "nemesscan-detected", "# CVE-2026-142748 and CVE-2026-105519 exposure candidates", "# Found before the scan was cancelled. These are not confirmed findings.", lines)
 }
 
 func writeListFile(dir, prefix, title, note string, lines []string) (string, error) {
@@ -236,6 +256,7 @@ func WriteJSON(w io.Writer, summary scan.Summary, affectedFile, detectedFile str
 	doc := document{
 		Scanner:      name,
 		CVE:          cve,
+		CVEs:         []string{fingerprint.CVEFramework, fingerprint.CVEIISPath},
 		ExploitProbe: false,
 		Hosts:        summary.Hosts,
 		Ports:        summary.Ports,

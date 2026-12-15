@@ -120,6 +120,49 @@ func TestAssess(t *testing.T) {
 	}
 }
 
+func TestExposureCVEs(t *testing.T) {
+	framework := http.Header{}
+	framework.Set("Server", "Microsoft-IIS/10.0")
+	framework.Set("X-AspNet-Version", "4.0.30319")
+	got := Assess(framework)
+	if strings.Join(got.Exposures, ",") != CVEFramework+","+CVEIISPath {
+		t.Fatalf("framework exposures: %v", got.Exposures)
+	}
+
+	iis := http.Header{}
+	iis.Set("Server", "Microsoft-IIS/10.0")
+	got = Assess(iis)
+	if got.Verdict != VerdictIISOnly || strings.Join(got.Exposures, ",") != CVEIISPath {
+		t.Fatalf("iis only: verdict=%s exposures=%v", got.Verdict, got.Exposures)
+	}
+	if !strings.Contains(got.Detail, "not confirmed") || !strings.Contains(got.Detail, CVEIISPath) {
+		t.Fatalf("iis detail: %s", got.Detail)
+	}
+
+	coreOnIIS := http.Header{}
+	coreOnIIS.Set("Server", "Microsoft-IIS/10.0")
+	coreOnIIS.Set("X-Powered-By", "ASP.NET Core")
+	got = Assess(coreOnIIS)
+	if strings.Join(got.Exposures, ",") != CVEIISPath {
+		t.Fatalf("core on iis: %v", got.Exposures)
+	}
+
+	httpAPI := http.Header{}
+	httpAPI.Set("Server", "Microsoft-HTTPAPI/2.0")
+	got = Assess(httpAPI)
+	if len(got.Exposures) != 0 {
+		t.Fatalf("http.sys exposures: %v", got.Exposures)
+	}
+
+	kestrel := http.Header{}
+	kestrel.Set("Server", "Kestrel")
+	kestrel.Set("X-Powered-By", "ASP.NET Core")
+	got = Assess(kestrel)
+	if len(got.Exposures) != 0 {
+		t.Fatalf("kestrel exposures: %v", got.Exposures)
+	}
+}
+
 func TestCandidateDetailDoesNotClaimAConfirmedHit(t *testing.T) {
 	h := http.Header{}
 	h.Set("Server", "Microsoft-IIS/10.0")

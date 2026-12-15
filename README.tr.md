@@ -2,11 +2,20 @@
 
 [English](README.md)
 
-Microsoft IIS ve ASP.NET Framework barındıran konakları arar. CVE-2026-142748 için yalnızca tespit yapar. İstismar isteği göndermez ve güvenlik güncellemesinin kurulu olup olmadığını doğrulayamaz.
+Microsoft IIS ve IIS üzerinde ASP.NET Framework arar. Yalnızca `GET /` gönderir. İstismar isteği göndermez.
 
-Eşleşen bir yığın `exposure_candidate` olarak sayılır. Bu, zafiyetin kesinleştiği anlamına gelmez. `X-AspNet-Version` başlığı CLR ailesini gösterir, yama seviyesini göstermez.
+`CVE-2026-142748`, IIS ve ASP.NET Framework işaretleri birlikte görüldüğünde sayılır. `CVE-2026-105519`, Microsoft IIS kendisi tanındığında sayılır. Her iki sayım da exposure candidate kaydıdır, kesin bulgu değildir. Başlıklar 2026-12-08 .NET Framework güncellemesinin veya 2026-12-10 Windows güncellemesinin kurulu olup olmadığını göstermez. `X-AspNet-Version` CLR ailesidir, yama seviyesi değildir.
 
 Yalnızca izin verilen sistemleri tarayın.
+
+## Bulgular
+
+| CVE | Ne zaman sayılır | Başlığın göstermediği güncelleme |
+| --- | --- | --- |
+| CVE-2026-142748 | Microsoft IIS ve ASP.NET Framework birlikte vardır | 2026-12-08 .NET Framework güvenlik güncellemesi |
+| CVE-2026-105519 | Microsoft IIS tanınır; ASP.NET Framework şart değildir | 2026-12-10 Windows güvenlik güncellemesi |
+
+`Microsoft-HTTPAPI` ve IIS’siz ASP.NET Core sayılmaz. Sayım bir exposure candidate kaydıdır. Tarayıcı bir konağı kesin onaylamaz.
 
 ## Geliştirici
 
@@ -89,9 +98,9 @@ IPv4 önekleri bellekte tek tek açılmaz. Adresler taranırken sırayla dolaş�
 
 Terminalde özet ve ilerleme aynı satırda güncellenir. Satır aşağı akmaz.
 
-Normal bitişte listelenen adresler yalnızca `confirmed` kayıtlardır. Bu tarayıcı kesin onay üretmez, bu yüzden o liste boş kalır. IIS ve exposure candidate sayıları satırda görünür.
+Normal bitişte listelenen adresler yalnızca `confirmed` kayıtlardır. Bu tarayıcı iki bulgu için de kesin onay üretmez, bu yüzden o liste boş kalır. Satırda `CVE-2026-142748` ve `CVE-2026-105519` sayıları ayrı görünür.
 
-Ctrl+C taramayı durdurur. O ana kadar bulunan exposure candidate kayıtları saklanır.
+Ctrl+C taramayı durdurur. O ana kadar bulunan exposure candidate kayıtları saklanır. Her adres `exposure_candidate` ve eşleşen CVE kimlikleriyle yazılır; örnek: `CVE-2026-142748,CVE-2026-105519`.
 
 - 10 veya daha az kayıt aynı satırda yazılır.
 - 10’dan fazla kayıt `nemesscan-detected-*.txt` dosyasına yazılır ve satırda dosya yolu kalır.

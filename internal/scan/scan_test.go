@@ -103,8 +103,11 @@ func TestRunClassifiesLocalServices(t *testing.T) {
 	if gotClosed.Open || gotClosed.Verdict != VerdictClosed {
 		t.Fatalf("closed: %+v", gotClosed)
 	}
-	if summary.Counts.Candidates != 2 || summary.Counts.Confirmed != 0 || summary.Counts.HTTP != 3 || summary.Counts.Open != 4 {
+	if summary.Counts.Candidates != 2 || summary.Counts.CVE105519 != 2 || summary.Counts.Confirmed != 0 || summary.Counts.HTTP != 3 || summary.Counts.Open != 4 {
 		t.Fatalf("counts: %+v", summary.Counts)
+	}
+	if strings.Join(gotIIS.Exposures, ",") != fingerprint.CVEFramework+","+fingerprint.CVEIISPath {
+		t.Fatalf("iis exposures: %v", gotIIS.Exposures)
 	}
 }
 
@@ -133,7 +136,7 @@ func TestRunSingleWorkerStillClassifiesEveryPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if summary.Counts.Open != 2 || summary.Counts.HTTP != 2 || summary.Counts.Candidates != 1 || len(summary.Results) != 3 {
+	if summary.Counts.Open != 2 || summary.Counts.HTTP != 2 || summary.Counts.Candidates != 1 || summary.Counts.CVE105519 != 1 || len(summary.Results) != 3 {
 		t.Fatalf("counts %+v results %d", summary.Counts, len(summary.Results))
 	}
 }
@@ -191,11 +194,14 @@ func TestStreamKeepsCandidateWithoutStoringTheRange(t *testing.T) {
 	if summary.FullResults || summary.Hosts != 1 || summary.Jobs != 2 || summary.Dialed != 2 {
 		t.Fatalf("summary: %+v", summary)
 	}
-	if summary.Counts.Candidates != 1 || summary.Counts.Open != 1 || summary.Counts.Confirmed != 0 {
+	if summary.Counts.Candidates != 1 || summary.Counts.CVE105519 != 1 || summary.Counts.Open != 1 || summary.Counts.Confirmed != 0 {
 		t.Fatalf("counts: %+v", summary.Counts)
 	}
 	if len(summary.Results) != 1 || summary.Results[0].Verdict != fingerprint.VerdictCandidate || summary.Results[0].Confirmed {
 		t.Fatalf("kept: %+v", summary.Results)
+	}
+	if strings.Join(summary.Results[0].Exposures, ",") != fingerprint.CVEFramework+","+fingerprint.CVEIISPath {
+		t.Fatalf("kept exposures: %v", summary.Results[0].Exposures)
 	}
 }
 

@@ -8,8 +8,6 @@ import (
 	"nemesscan/internal/style"
 )
 
-const cve = "CVE-2026-142748"
-
 // Snapshot is one moment of a scan, including the finished summary.
 type Snapshot struct {
 	Hosts           int64
@@ -22,6 +20,7 @@ type Snapshot struct {
 	HTTP            int64
 	IIS             int64
 	Candidates      int64
+	CVE105519       int64
 	Confirmed       int64
 	Affected        int64
 	ConfirmedAddrs  []string
@@ -37,8 +36,6 @@ type Snapshot struct {
 func Line(p style.Painter, s Snapshot) string {
 	var b strings.Builder
 	b.WriteString(p.Bold("nemesscan"))
-	b.WriteString("  ")
-	b.WriteString(p.Dim(cve))
 	field(&b, p, "hosts", p.Info(strconv.FormatInt(s.Hosts, 10)))
 	field(&b, p, "ports", p.Info(joinPorts(s.Ports)))
 	field(&b, p, "connect", p.Info(strconv.FormatInt(s.Dialed, 10))+"/"+p.Dim(strconv.FormatInt(s.Total, 10)))
@@ -46,7 +43,8 @@ func Line(p style.Painter, s Snapshot) string {
 	field(&b, p, "fingerprint", p.Info(strconv.FormatInt(s.FingerprintDone, 10))+"/"+p.Dim(strconv.FormatInt(s.FingerprintDue, 10)))
 	field(&b, p, "http", p.Info(strconv.FormatInt(s.HTTP, 10)))
 	field(&b, p, "iis", p.Hot(s.IIS, p.Warn))
-	field(&b, p, "candidates", p.Hot(s.Candidates, p.Warn))
+	field(&b, p, "CVE-2026-142748", p.Hot(s.Candidates, p.Warn))
+	field(&b, p, "CVE-2026-105519", p.Hot(s.CVE105519, p.Warn))
 	field(&b, p, "confirmed", p.Hot(s.Confirmed, p.Critical))
 	field(&b, p, "affected", p.Hot(s.Affected, p.Critical))
 	if s.Cancelled {
@@ -63,8 +61,6 @@ func Line(p style.Painter, s Snapshot) string {
 	for _, addr := range s.DetectedAddrs {
 		b.WriteString("  ")
 		b.WriteString(p.Warn(addr))
-		b.WriteByte(' ')
-		b.WriteString(p.Warn("exposure_candidate"))
 	}
 	if s.AffectedFile != "" {
 		b.WriteString("  ")

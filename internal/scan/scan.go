@@ -42,6 +42,7 @@ type EndpointResult struct {
 	ASPNETCore      bool     `json:"aspnet_core"`
 	Markers         []string `json:"markers,omitempty"`
 	Verdict         string   `json:"verdict"`
+	Exposures       []string `json:"exposures,omitempty"`
 	Confirmed       bool     `json:"confirmed"`
 	ExploitProbe    bool     `json:"exploit_probe"`
 	Detail          string   `json:"detail"`
@@ -53,6 +54,7 @@ type Counts struct {
 	HTTP       int64 `json:"http"`
 	IIS        int64 `json:"iis"`
 	Candidates int64 `json:"exposure_candidates"`
+	CVE105519  int64 `json:"cve_2026_105519"`
 	Confirmed  int64 `json:"confirmed"`
 }
 
@@ -134,7 +136,7 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 
 	results := make([]EndpointResult, len(jobs))
 	var dialed, opened, fingerprinted atomic.Int64
-	var httpN, iisN, candN, confN atomic.Int64
+	var httpN, iisN, candN, iisCVEN, confN atomic.Int64
 	rw := opt.Live
 	if rw == nil {
 		rw = style.NewRewriter(opt.Status)
@@ -154,6 +156,7 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 			HTTP:            httpN.Load(),
 			IIS:             iisN.Load(),
 			Candidates:      candN.Load(),
+			CVE105519:       iisCVEN.Load(),
 			Confirmed:       confirmed,
 			Affected:        confirmed,
 		})
@@ -172,7 +175,7 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 			defer fpWG.Done()
 			for idx := range ready {
 				results[idx] = fingerprintOpen(ctx, jobs[idx], opt.ConnectTimeout, opt.HTTPTimeout)
-				tally(results[idx], &httpN, &iisN, &candN, &confN)
+				tally(results[idx], &httpN, &iisN, &candN, &iisCVEN, &confN)
 				fingerprinted.Add(1)
 			}
 		}()
@@ -230,7 +233,7 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 func runStream(ctx context.Context, opt Options, summary Summary) (Summary, error) {
 	jobN := summary.Hosts * int64(len(opt.Ports))
 	var dialed, opened, fingerprinted atomic.Int64
-	var httpN, iisN, candN, confN atomic.Int64
+	var httpN, iisN, candN, iisCVEN, confN atomic.Int64
 	var mu sync.Mutex
 	kept := make([]EndpointResult, 0)
 
@@ -253,6 +256,7 @@ func runStream(ctx context.Context, opt Options, summary Summary) (Summary, erro
 			HTTP:            httpN.Load(),
 			IIS:             iisN.Load(),
 			Candidates:      candN.Load(),
+			CVE105519:       iisCVEN.Load(),
 			Confirmed:       confirmed,
 			Affected:        confirmed,
 		})
@@ -277,8 +281,8 @@ func runStream(ctx context.Context, opt Options, summary Summary) (Summary, erro
 			defer fpWG.Done()
 			for j := range ready {
 				res := fingerprintOpen(ctx, j, opt.ConnectTimeout, opt.HTTPTimeout)
-				tally(res, &httpN, &iisN, &candN, &confN)
-				if res.Verdict == fingerprint.VerdictCandidate || res.Confirmed || res.ExploitProbe {
+				tally(res, &httpN, &iisN, &candN, &iisCVEN, &confN)
+				if len(res.Exposures) > 0 || res.Confirmed || res.ExploitProbe {
 					mu.Lock()
 					kept = append(kept, res)
 					mu.Unlock()
@@ -326,6 +330,7 @@ func runStream(ctx context.Context, opt Options, summary Summary) (Summary, erro
 		HTTP:       httpN.Load(),
 		IIS:        iisN.Load(),
 		Candidates: candN.Load(),
+		CVE105519:  iisCVEN.Load(),
 		Confirmed:  confN.Load(),
 	}
 	summary.Dialed = dialed.Load()
@@ -424,6 +429,7 @@ func fingerprintOpen(ctx context.Context, j job, connectTimeout, httpTimeout tim
 	res.ASPNETCore = assessed.ASPNETCore
 	res.Markers = assessed.Markers
 	res.Verdict = assessed.Verdict
+	res.Exposures = assessed.Exposures
 	res.Detail = assessed.Detail
 	return res
 }
@@ -454,11 +460,23 @@ func count(results []EndpointResult) Counts {
 		if res.IIS {
 			c.IIS++
 		}
-		if res.Verdict == fingerprint.VerdictCandidate {
+		if hasExposure(res, fingerprint.CVEFramework) {
 			c.Candidates++
+		}
+		if hasExposure(res, fingerprint.CVEIISPath) {
+			c.CVE105519++
 		}
 	}
 	return c
+}
+
+func hasExposure(res EndpointResult, id string) bool {
+	for _, cve := range res.Exposures {
+		if cve == id {
+			return true
+		}
+	}
+	return false
 }
 
 func workerCount(concurrency, jobs int) int {
@@ -474,15 +492,18 @@ func workerCount(concurrency, jobs int) int {
 	return concurrency
 }
 
-func tally(res EndpointResult, httpN, iisN, candN, confN *atomic.Int64) {
+func tally(res EndpointResult, httpN, iisN, candN, iisCVEN, confN *atomic.Int64) {
 	if res.Scheme != "" {
 		httpN.Add(1)
 	}
 	if res.IIS {
 		iisN.Add(1)
 	}
-	if res.Verdict == fingerprint.VerdictCandidate {
+	if hasExposure(res, fingerprint.CVEFramework) {
 		candN.Add(1)
+	}
+	if hasExposure(res, fingerprint.CVEIISPath) {
+		iisCVEN.Add(1)
 	}
 	if res.Confirmed || res.ExploitProbe {
 		confN.Add(1)

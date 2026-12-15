@@ -39,7 +39,7 @@ func TestTextAndJSONDoNotConfirmTheFinding(t *testing.T) {
 	var text bytes.Buffer
 	WriteText(&text, summary, "")
 	got := text.String()
-	for _, want := range []string{"nemesscan", "CVE-2026-142748", "hosts", "80,443", "candidates", "confirmed", "affected", "connect ", "fingerprint "} {
+	for _, want := range []string{"nemesscan", "CVE-2026-142748", "CVE-2026-105519", "hosts", "80,443", "confirmed", "affected", "connect ", "fingerprint "} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("text report missing %q:\n%s", want, got)
 		}
@@ -74,8 +74,9 @@ func TestTextAndJSONDoNotConfirmTheFinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	var doc struct {
-		ExploitProbe bool   `json:"exploit_probe"`
-		CVE          string `json:"cve"`
+		ExploitProbe bool     `json:"exploit_probe"`
+		CVE          string   `json:"cve"`
+		CVEs         []string `json:"cves"`
 		Counts       struct {
 			Confirmed int `json:"confirmed"`
 		} `json:"counts"`
@@ -89,7 +90,7 @@ func TestTextAndJSONDoNotConfirmTheFinding(t *testing.T) {
 	if err := json.Unmarshal(raw.Bytes(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if doc.ExploitProbe || doc.CVE != cve || doc.Counts.Confirmed != 0 {
+	if doc.ExploitProbe || doc.CVE != cve || doc.Counts.Confirmed != 0 || len(doc.CVEs) != 2 || doc.CVEs[0] != fingerprint.CVEFramework || doc.CVEs[1] != fingerprint.CVEIISPath {
 		t.Fatalf("document: %+v", doc)
 	}
 	if len(doc.Results) != 2 || doc.Results[1].Confirmed || doc.Results[1].ExploitProbe || doc.Results[1].Verdict != fingerprint.VerdictCandidate {
@@ -205,7 +206,7 @@ func TestCancelListsDetections(t *testing.T) {
 			{IP: "192.0.2.2", Port: 80, IIS: true, Verdict: fingerprint.VerdictIISOnly},
 			{IP: "192.0.2.3", Port: 80, Open: false, Verdict: scan.VerdictClosed},
 		},
-		Counts: scan.Counts{Open: 2, HTTP: 2, IIS: 2, Candidates: 1},
+		Counts: scan.Counts{Open: 2, HTTP: 2, IIS: 2, Candidates: 1, CVE105519: 2},
 	}
 	var screen bytes.Buffer
 	fmtLine := CancelLine(&screen, summary, "")
@@ -215,8 +216,14 @@ func TestCancelListsDetections(t *testing.T) {
 	if !strings.Contains(fmtLine, "cancelled") || !strings.Contains(fmtLine, "192.0.2.1:80") || !strings.Contains(fmtLine, "exposure_candidate") {
 		t.Fatalf("detection missing:\n%s", fmtLine)
 	}
-	if strings.Contains(fmtLine, "192.0.2.2:80") || strings.Contains(fmtLine, "192.0.2.3:80") {
-		t.Fatalf("non-candidates were listed:\n%s", fmtLine)
+	if !strings.Contains(fmtLine, "192.0.2.1:80  exposure_candidate  "+fingerprint.CVEFramework+","+fingerprint.CVEIISPath) {
+		t.Fatalf("framework host should list both CVEs:\n%s", fmtLine)
+	}
+	if !strings.Contains(fmtLine, "192.0.2.2:80  exposure_candidate  "+fingerprint.CVEIISPath) {
+		t.Fatalf("IIS without ASP.NET Framework should list CVE-2026-105519:\n%s", fmtLine)
+	}
+	if strings.Contains(fmtLine, "192.0.2.2:80  exposure_candidate  "+fingerprint.CVEFramework) || strings.Contains(fmtLine, "192.0.2.3:80") {
+		t.Fatalf("closed port or the wrong CVE was listed:\n%s", fmtLine)
 	}
 	if strings.Contains(fmtLine, "\x1b[") {
 		t.Fatalf("plain writer was colored:\n%s", fmtLine)
@@ -233,7 +240,7 @@ func TestCancelListsDetections(t *testing.T) {
 	snap.ConfirmedAddrs = nil
 	snap.DetectedAddrs = detectedHosts(summary)
 	gotColor := view.Line(style.On(), snap)
-	if !strings.Contains(gotColor, "\x1b[93m192.0.2.1:80\x1b[0m") || strings.Contains(gotColor, "\x1b[1;91m") {
+	if !strings.Contains(gotColor, "\x1b[93m192.0.2.1:80") || strings.Contains(gotColor, "\x1b[1;91m") {
 		t.Fatalf("candidate should be yellow and not confirmed-red:\n%s", gotColor)
 	}
 

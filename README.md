@@ -2,11 +2,20 @@
 
 [Türkçe](README.tr.md)
 
-nemesscan looks for hosts that run Microsoft IIS together with ASP.NET Framework. For CVE-2026-142748 it only detects that stack. It does not send an exploit request, and it cannot tell whether the security update is installed.
+nemesscan looks for Microsoft IIS and for ASP.NET Framework on IIS. It sends only `GET /`. It does not send an exploit request.
 
-A matching stack is counted as an `exposure_candidate`. That is not a confirmed finding. The `X-AspNet-Version` header shows the CLR family, not the patch level.
+`CVE-2026-142748` is counted when IIS and ASP.NET Framework markers are both present. `CVE-2026-105519` is counted when Microsoft IIS itself is identified. Both counts are exposure candidates, not confirmed findings. Headers do not show whether the 2026-12-08 .NET Framework update or the 2026-12-10 Windows update is installed. `X-AspNet-Version` is the CLR family, not a patch level.
 
 Scan only systems you are allowed to test.
+
+## Findings
+
+| CVE | Counted when | Update the headers cannot show |
+| --- | --- | --- |
+| CVE-2026-142748 | Microsoft IIS and ASP.NET Framework are both present | .NET Framework security update from 2026-12-08 |
+| CVE-2026-105519 | Microsoft IIS is identified, with or without ASP.NET Framework | Windows security update from 2026-12-10 |
+
+`Microsoft-HTTPAPI` and ASP.NET Core without IIS are not counted. A count is an exposure candidate. The scanner does not mark a host confirmed.
 
 ## Developer
 
@@ -89,9 +98,9 @@ Ports 443 and 8443 try HTTPS first. Other ports try HTTP, then HTTPS. Redirects 
 
 On a terminal, the summary and the progress stay on one line. The line is updated in place.
 
-A finished scan lists only `confirmed` addresses. This scanner does not confirm the finding, so that list stays empty. IIS and exposure-candidate counts still appear on the line.
+A finished scan lists only `confirmed` addresses. This scanner does not confirm either finding, so that list stays empty. The line shows separate counts for `CVE-2026-142748` and `CVE-2026-105519`.
 
-Ctrl+C stops the scan and keeps exposure candidates found so far.
+Ctrl+C stops the scan and keeps exposure candidates found so far. Each kept address is labeled `exposure_candidate` and the CVE ids that matched, for example `CVE-2026-142748,CVE-2026-105519`.
 
 - Up to 10 addresses stay on the line.
 - More than 10 are written to `nemesscan-detected-*.txt`, and the line shows that path.
