@@ -4,7 +4,7 @@
 
 Microsoft IIS ve IIS üzerinde ASP.NET Framework arar. Varsayılan olarak yalnızca `GET /` gönderir ve istismar isteği göndermez.
 
-`--poc enable` isteğe bağlı bir `CVE-2026-142748` doğrulaması ekler. IIS ve ASP.NET Framework olarak görünen bir uçta o CVE'nin istek zincirini gönderir, hedefte `whoami` çalıştırır ve hesap adını geri okur. Bir konak yalnızca tam bir hesap adı döndüğünde `affected` olarak listelenir. Tarayıcının çalıştırabildiği tek komut budur ve `--poc enable` verilmedikçe hiç gönderilmez. Hedefte veri değiştirmez, ancak yine de bir istismar isteğidir: yalnızca sahibi olduğunuz veya yazılı izin aldığınız sistemlerde kullanın.
+`--poc enable` isteğe bağlı bir `CVE-2026-142748` kontrolü ekler. IIS ve ASP.NET Framework olarak görünen bir uçta o CVE'nin istek zincirini gönderir, hedefte `whoami` çalıştırır ve hesap adını geri okur. Bir konak yalnızca tam bir hesap adı döndüğünde `affected` olarak listelenir. `--cmd "<komut>"` eklerseniz `whoami` yerine o komut çalışır ve çıktısı konak başına yazdırılır. `--poc enable` verilmedikçe hiçbir şey gönderilmez. Bu bir istismar isteğidir: yalnızca sahibi olduğunuz veya yazılı izin aldığınız sistemlerde kullanın.
 
 `CVE-2026-142748`, IIS ve ASP.NET Framework işaretleri birlikte görüldüğünde sayılır. `CVE-2026-105519`, Microsoft IIS kendisi tanındığında sayılır. Her iki sayım da exposure candidate kaydıdır, kesin bulgu değildir. Başlıklar 2026-12-08 .NET Framework güncellemesinin veya 2026-12-10 Windows güncellemesinin kurulu olup olmadığını göstermez. `X-AspNet-Version` CLR ailesidir, yama seviyesi değildir.
 
@@ -95,6 +95,7 @@ Programı bu dizinden `./nemesscan` olarak çalıştırın veya dizini `PATH` de
 ./nemesscan -f targets.txt --port 80,443,8080
 ./nemesscan --target 192.0.2.10 --port 8080-8082 --json
 ./nemesscan --target 192.0.2.10 --poc enable
+./nemesscan --target 192.0.2.10 --poc enable --cmd "whoami /all"
 ```
 
 Hedef bir IP adresi, CIDR öneki veya bunları içeren bir dosyadır. Dosyada satır başına bir hedef yazılır. Boş satırlar ve `#` ile başlayan satırlar yok sayılır. Ana makine adı kabul edilmez.
@@ -114,21 +115,52 @@ IPv4 önekleri bellekte tek tek açılmaz. Adresler taranırken sırayla dolaş�
 | `--json` | Makinece okunur raporu standart çıktıya yazar. |
 | `--open-only` | Uyumluluk için durur. Metin rapor zaten port satırı basmaz. |
 | `--assume-confirmed` | Her exposure candidate kaydını `confirmed` sayar. Yalnızca test ve laboratuvar koşuları içindir; başlıklar güncellemenin eksik olduğunu kanıtlamaz. |
-| `--poc` | `--poc enable` `whoami` doğrulamasını çalıştırır ve `affected` değerini doldurur. Başka bir değer kullanım hatasıdır. Varsayılan kapalıdır. |
+| `--poc` | `--poc enable` kontrolü çalıştırır ve `affected` değerini doldurur. Başka bir değer kullanım hatasıdır. Varsayılan kapalıdır. |
+| `--cmd` | `whoami` yerine çalıştırılacak komut. `--poc enable` gerektirir. Standart çıktı ve hata çıktısı konak başına yazdırılır. |
+| `--winsxs` | WinSxS iniş dizini adı veya sayfa yolu, birden fazla kez verilebilir. Gömülü listeyi değiştirir. |
+| `--winsxs-file` | İniş adaylarını gömülü liste yerine bu dosyadan okur. |
+| `--base-path` | Uygulama sanal dizini, örnek `/owa/auth`. Varsayılan `/`. |
+| `--dots` | `...` dolaşma segmenti sayısı. Varsayılan 8; derin webroot için artırın. |
+| `--max-segment` | http.sys `UrlSegmentMaxLength`. Varsayılan 260; yalnızca hedef bu kayıt değerini değiştirdiyse artırın. |
+| `--read-retries` | İniş sayfası başına geri okuma denemesi. Varsayılan 3 (1–10). |
 
 443 ve 8443 önce HTTPS dener. Diğer portlarda önce HTTP, sonra HTTPS denenir. Yönlendirmeler izlenmez. Varsayılan olarak yalnızca `GET /` gönderilir; `--poc enable` aşağıda anlatılan iki doğrulama isteğini ekler. Bağlantılar doğrudan kurulur. Hedefler ham IP olduğu için TLS sertifikası doğrulanmaz.
 
-### PoC doğrulaması
+### PoC kontrolü ve komut çalıştırma
 
 `--poc enable` varsayılan olarak kapalıdır ve yalnızca parmak izi Microsoft IIS ile ASP.NET Framework olarak tanımlanan uçlarda çalışır. Yalnızca IIS olan uç, ASP.NET Core ve HTTP yanıtı vermeyen konak atlanır; JSON kaydında `poc` değeri bulunmaz.
 
-Bir doğrulama iki istektir: ilki hedefte `cmd` ile `whoami` başlatır, ikincisi hesap adını geri okur. Komut ikili dosyada sabittir. Farklı bir komut çalıştıran bir seçenek yoktur ve taramayı çalıştıran makinede hiçbir şey çalıştırılmaz. İki istek de istek başına zaman aşımı olarak `--timeout` değerini kullanır.
+Bir koşu iki istektir: ilki hedefte `cmd` başlatır, ikincisi çıktıyı geri okur. `--cmd` verilmezse komut `whoami` olur. `--cmd` verilirse verdiğiniz komut çalışır. Taramayı çalıştıran makinede hiçbir şey çalıştırılmaz. İki istek de istek başına zaman aşımı olarak `--timeout` değerini kullanır.
 
-Bir konak yalnızca geri okunan yanıt komutun eklediği işaretle bitiyorsa ve önündeki metin tek bir Windows hesap adıysa `affected` sayılır. Kesilmiş geçici dosya, hata sayfası, yansıtılan payload veya erişim reddedildi iletisi kabul edilmez; bu yüzden başarısız kontrol `affected` alanını doldurmaz. Başarısızlık nedeni tespit dosyasına `poc: failed (<neden>)` olarak yazılır.
+`--cmd` verilmediğinde bir konak yalnızca geri okunan yanıt komutun eklediği işaretle bitiyorsa ve önündeki metin tek bir Windows hesap adıysa `affected` sayılır. Kesilmiş geçici dosya, hata sayfası, yansıtılan payload veya erişim reddedildi iletisi kabul edilmez. `--cmd` verildiğinde geri okuma tamamlandığında konak `affected` sayılır, çünkü komut sonuna kadar çalışmıştır.
 
-Dolaşılarak taranan bir önekte eşleşen her uç doğrulamayı alır; büyük bir aralık çok sayıda istismar isteği demektir. Yalnızca birkaç konağı doğrulamanız gerekiyorsa `--target` ile tek tek hedef verin.
+Başarısızlık nedeni tespit dosyasına `poc: failed (<neden>)` olarak yazılır.
 
-Başarısız doğrulama çıkış kodunu değiştirmez; biten tarama yine 0 ile çıkar.
+`--cmd` konak başına bir blok yazdırır, böylece sonuç terminalde de okunur:
+
+```text
+== 192.0.2.10:80  cmd: whoami /all
+nt authority\system
+--- stderr ---
+```
+
+#### .NET sürüm kapsamı
+
+Zincir, VB olarak derlenen var olan bir ASP.NET sayfasına ihtiyaç duyar. Güvenilir tek iniş noktası `C:\Windows\WinSxS` içindeki DCS sıkıştırmalı `aspnet_webadmin\default.aspx` sayfasıdır. Dizin adının sonundaki içerik hash'i çevrimdışı türetilemez ve her .NET Framework sürümünün kendi dizini vardır. Bu yüzden tarayıcı bir aday listesini dolaşır ve derlenen ilk sayfada durur.
+
+Gömülü listede 51 kayıt vardır: Windows 7–11 ve Windows Server 2008 R2–2025 üzerinde .NET Framework 2.0–4.8.1, ARM64 dahil. Normalde bu listeye dokunmanız gerekmez. Üç durumda değişiklik gerekir:
+
+- **Sürüm listede yok.** Adı hedeften `dir C:\Windows\WinSxS\*aspnet_webadmin* /b` ile alıp `--winsxs` ile verin veya bir dosyaya yazıp `--winsxs-file` ile geçin.
+- **Webroot çok derinde.** `--dots` değerini artırın; her `...` bir dizin seviyesi yukarı çıkar.
+- **Hedef `UrlSegmentMaxLength` değerini yükseltmiş.** `--max-segment` değerini eşleştirin.
+
+Var olan bir dizin otomatik olarak kullanılabilir değildir: sıkıştırılmamış C# sayfası VB olarak derlenmez ve 500 üretir. Kullanılabilir sayfa `DCS\x01` ile başlar; `--winsxs-file` kayıtları sırayla denendiği için doğrulanmış olanları başa koyun.
+
+Tüm adaylar 404 dönerse dolaşma iniş yapmamıştır: webroot'un `C:` sürücüsünde olduğunu ve .NET Framework sürümünün listedeki bir kayıtla eşleştiğini kontrol edin. Tüm adaylarda 400 görülmesi genellikle `targetFramework >= 4.6.2` anlamına gelir; orada `...` artık `..` sayılmaz ve zafiyet uygulanmaz.
+
+Dolaşılarak taranan bir önekte eşleşen her uç kontrolü alır; büyük bir aralık çok sayıda istismar isteği demektir. Yalnızca birkaç konağı kontrol etmeniz gerekiyorsa `--target` ile tek tek hedef verin.
+
+Başarısız kontrol çıkış kodunu değiştirmez; biten tarama yine 0 ile çıkar.
 
 ## Çıktı
 
@@ -155,7 +187,7 @@ Bu dosya onaylanmış zafiyet listesi değildir. `--poc enable` ile 10’dan faz
 
 `--json` küçük taramalarda her port kaydını içerir. Yürüyerek taranan bir önekte JSON, sayıları ve exposure candidate kayıtlarını tutar; kapanmış her portu tutmaz.
 
-`--poc enable` ile JSON raporuna üst düzeyde `poc` ve `exploit_probe`, en az bir konak doğrulandığında `counts.affected`, her kayıt için de `verified` veya `failed` değerini taşıyan `poc` eklenir. Doğrulanan kayıt ayrıca `affected: true` ve hesap adını taşıyan `poc_output` içerir. Hiçbir konak doğrulanmadığında `affected` boş değil, hiç yazılmaz. `exploit_probe`, tarayıcıdan en az bir doğrulama isteği çıktığında doğrudur.
+`--poc enable` ile JSON raporuna üst düzeyde `poc` ve `exploit_probe`, `--cmd` kullanıldıysa `poc_command`, en az bir konak etkilendiğinde `counts.affected`, her kayıt için de `verified`, `executed` veya `failed` değerini taşıyan `poc` eklenir. Etkilenen kayıt ayrıca `affected: true`, `poc_command` ve standart çıktıyı taşıyan `poc_output` içerir; komut hata çıktısı yazdıysa `poc_stderr` görünür. Hiçbir konak etkilenmediğinde `affected` boş değil, hiç yazılmaz. `exploit_probe`, tarayıcıdan en az bir kontrol isteği çıktığında doğrudur.
 
 Renk yalnızca terminalde kullanılır. `NO_COLOR` tanımlıysa veya `TERM=dumb` ise çıktı düz metindir.
 

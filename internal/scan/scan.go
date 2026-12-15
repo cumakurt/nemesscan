@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,12 +52,14 @@ type EndpointResult struct {
 	// AssumedConfirmed is true when Confirmed comes from --assume-confirmed.
 	// The headers alone do not prove the security update is missing.
 	AssumedConfirmed bool `json:"assumed_confirmed,omitempty"`
-	// Affected is true only for a host the --poc verification reached with
-	// whoami. PocStatus is "verified" or "failed" when the verification ran,
-	// and empty when it was not attempted.
+	// Affected is true only for a host --poc reached with the verification
+	// command or executed an operator command on. PocStatus is "verified",
+	// "executed", or "failed" when it ran, and empty when it was not attempted.
 	Affected     bool   `json:"affected,omitempty"`
 	PocStatus    string `json:"poc,omitempty"`
+	PocCommand   string `json:"poc_command,omitempty"`
 	PocOutput    string `json:"poc_output,omitempty"`
+	PocStderr    string `json:"poc_stderr,omitempty"`
 	PocDetail    string `json:"poc_detail,omitempty"`
 	ExploitProbe bool   `json:"exploit_probe"`
 	Detail       string `json:"detail"`
@@ -89,8 +92,10 @@ type Summary struct {
 	// AssumeConfirmed is true when exposure candidates were counted as
 	// confirmed by --assume-confirmed for a test or lab run.
 	AssumeConfirmed bool `json:"assume_confirmed"`
-	// Poc is true when --poc enable ran the whoami verification.
+	// Poc is true when --poc enable ran the verification or a command.
 	Poc bool `json:"poc"`
+	// PocCommand is the operator command, empty when the verification ran.
+	PocCommand string `json:"poc_command,omitempty"`
 }
 
 // Options controls one scan. Zero timeouts and concurrency are replaced
@@ -106,10 +111,16 @@ type Options struct {
 	// meant for test and lab runs; the headers do not prove that the
 	// security update is missing.
 	AssumeConfirmed bool
-	// Poc runs the CVE-2026-142748 whoami verification on exposure
-	// candidates. Off by default; the affected count exists only when set.
-	Poc    bool
-	Status io.Writer
+	// Poc runs the CVE-2026-142748 verification on exposure candidates. Off by
+	// default; the affected count exists only when set.
+	Poc bool
+	// PocCommand replaces the fixed whoami verification command. It runs on
+	// the same chain and needs an authorized target. Empty means whoami.
+	PocCommand string
+	// PocConfig holds the target assumptions: base path, traversal depth,
+	// segment limit, landing list, and read-back retry.
+	PocConfig poc.Config
+	Status    io.Writer
 	// Live redraws one status line. When nil, Run creates a rewriter for Status.
 	Live *style.Rewriter
 }
@@ -146,6 +157,7 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 		Ports:           append([]int(nil), opt.Ports...),
 		AssumeConfirmed: opt.AssumeConfirmed,
 		Poc:             opt.Poc,
+		PocCommand:      strings.TrimSpace(opt.PocCommand),
 	}
 	if hostN == 0 || len(opt.Ports) == 0 {
 		summary.FullResults = len(opt.Spans) == 0
@@ -478,16 +490,38 @@ func applyPoc(ctx context.Context, res *EndpointResult, opt Options, assessed fi
 		return
 	}
 	res.ExploitProbe = true
-	result := poc.Verify(ctx, poc.Site{Scheme: res.Scheme, Host: res.IP, Port: res.Port}, opt.HTTPTimeout)
+	site := poc.Site{Scheme: res.Scheme, Host: res.IP, Port: res.Port}
+	command := strings.TrimSpace(opt.PocCommand)
+	verifying := command == ""
+	if verifying {
+		command = poc.VerifyCommand
+	}
+
+	res.PocCommand = command
 	res.PocStatus = "failed"
+	if verifying {
+		result := poc.Verify(ctx, site, opt.PocConfig, opt.HTTPTimeout)
+		res.PocDetail = result.Reason
+		if result.Verified {
+			res.PocStatus = "verified"
+			res.PocOutput = result.Stdout
+			res.Affected = true
+			res.Detail = assessed.DetailWithConclusion(
+				"The --poc check ran whoami on this host and received " + result.Stdout +
+					", so code execution is confirmed on this host. That still does not show which updates are installed.")
+		}
+		return
+	}
+
+	result := poc.Run(ctx, site, opt.PocConfig, command, opt.HTTPTimeout)
 	res.PocDetail = result.Reason
-	if result.Verified {
-		res.PocStatus = "verified"
-		res.PocOutput = result.Output
+	if result.Executed {
+		res.PocStatus = "executed"
+		res.PocOutput = result.Stdout
+		res.PocStderr = result.Stderr
 		res.Affected = true
 		res.Detail = assessed.DetailWithConclusion(
-			"The --poc check ran whoami on this host and received " + result.Output +
-				", so code execution is confirmed on this host. That still does not show which updates are installed.")
+			"The --poc check ran the requested command on this host and read the output back, so code execution is confirmed on this host. That still does not show which updates are installed.")
 	}
 }
 

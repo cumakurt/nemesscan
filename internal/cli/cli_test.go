@@ -124,3 +124,94 @@ func TestPocFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandRequiresPoc(t *testing.T) {
+	base := []string{"--target", "192.0.2.10"}
+	if _, err := Parse(append(base, "--cmd", "whoami"), io.Discard); !errors.Is(err, ErrUsage) {
+		t.Fatalf("--cmd alone: %v", err)
+	}
+	cfg, err := Parse(append(base, "--poc", "enable", "--cmd", "whoami /all"), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Options.Poc || cfg.Options.PocCommand != "whoami /all" {
+		t.Fatalf("cmd: %+v", cfg.Options)
+	}
+}
+
+func TestPocTuningFlags(t *testing.T) {
+	cfg, err := Parse([]string{
+		"--target", "192.0.2.10",
+		"--poc", "enable",
+		"--dots", "12",
+		"--max-segment", "1024",
+		"--read-retries", "5",
+		"--base-path", "/owa/auth",
+		"--winsxs", "x86_netfx4-dir-a",
+		"--winsxs", "amd64_netfx4-dir-b",
+	}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.Options.PocConfig
+	if got.Dots != 12 || got.MaxSegment != 1024 || got.ReadRetries != 5 || got.BasePath != "/owa/auth" {
+		t.Fatalf("config: %+v", got)
+	}
+	if len(got.Candidates) != 2 || got.Candidates[0] != "x86_netfx4-dir-a" {
+		t.Fatalf("candidates: %v", got.Candidates)
+	}
+}
+
+func TestPocConfigDefaultsToEmbeddedList(t *testing.T) {
+	cfg, err := Parse([]string{"--target", "192.0.2.10", "--poc", "enable"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Options.PocConfig.Candidates) != 0 {
+		t.Fatalf("the embedded list must stay implicit, got %d entries", len(cfg.Options.PocConfig.Candidates))
+	}
+	if cfg.Options.PocConfig.Dots != 8 || cfg.Options.PocConfig.MaxSegment != 260 || cfg.Options.PocConfig.BasePath != "/" {
+		t.Fatalf("defaults: %+v", cfg.Options.PocConfig)
+	}
+}
+
+func TestPocConfigFromFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "winsxs.txt")
+	if err := os.WriteFile(path, []byte("# note\nx86_netfx4-a  # live\namd64_netfx4-b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Parse([]string{"--target", "192.0.2.10", "--poc", "enable", "--winsxs-file", path}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Options.PocConfig.Candidates; len(got) != 2 || got[0] != "x86_netfx4-a" || got[1] != "amd64_netfx4-b" {
+		t.Fatalf("candidates: %v", got)
+	}
+
+	empty := filepath.Join(dir, "empty.txt")
+	if err := os.WriteFile(empty, []byte("# nothing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse([]string{"--target", "192.0.2.10", "--poc", "enable", "--winsxs-file", empty}, io.Discard); !errors.Is(err, ErrUsage) {
+		t.Fatalf("empty file: %v", err)
+	}
+	if _, err := Parse([]string{"--target", "192.0.2.10", "--poc", "enable", "--winsxs-file", filepath.Join(dir, "missing")}, io.Discard); !errors.Is(err, ErrUsage) {
+		t.Fatalf("missing file: %v", err)
+	}
+}
+
+func TestPocTuningBounds(t *testing.T) {
+	base := []string{"--target", "192.0.2.10", "--poc", "enable"}
+	for _, bad := range [][]string{
+		{"--dots", "0"},
+		{"--dots", "65"},
+		{"--max-segment", "10"},
+		{"--read-retries", "0"},
+		{"--read-retries", "11"},
+	} {
+		if _, err := Parse(append(base, bad...), io.Discard); !errors.Is(err, ErrUsage) {
+			t.Fatalf("%v should be a usage error, got %v", bad, err)
+		}
+	}
+}

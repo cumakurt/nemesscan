@@ -4,7 +4,7 @@
 
 nemesscan looks for Microsoft IIS and for ASP.NET Framework on IIS. By default it sends only `GET /` and no exploit request.
 
-`--poc enable` adds an opt-in verification for `CVE-2026-142748`. On an endpoint that looks like IIS with ASP.NET Framework it sends the request chain for that CVE, runs `whoami` on the target, and reads the account name back. A host is listed as `affected` only when a complete account name returns. This is the only command the scanner can run, and it is never sent unless `--poc enable` is on. It changes no data on the target, but it is still an exploit request: use it only on systems you own or are written-authorized to test.
+`--poc enable` adds an opt-in check for `CVE-2026-142748`. On an endpoint that looks like IIS with ASP.NET Framework it sends the request chain for that CVE, runs `whoami` on the target, and reads the account name back. A host is listed as `affected` only when a complete account name returns. Add `--cmd "<command>"` to run another command instead and print its output per host. Nothing is sent unless `--poc enable` is on. This is an exploit request: use it only on systems you own or are written-authorized to test.
 
 `CVE-2026-142748` is counted when IIS and ASP.NET Framework markers are both present. `CVE-2026-105519` is counted when Microsoft IIS itself is identified. Both counts are exposure candidates, not confirmed findings. Headers do not show whether the 2026-12-08 .NET Framework update or the 2026-12-10 Windows update is installed. `X-AspNet-Version` is the CLR family, not a patch level.
 
@@ -95,6 +95,7 @@ Run it from this directory as `./nemesscan`, or add the directory to `PATH`.
 ./nemesscan -f targets.txt --port 80,443,8080
 ./nemesscan --target 192.0.2.10 --port 8080-8082 --json
 ./nemesscan --target 192.0.2.10 --poc enable
+./nemesscan --target 192.0.2.10 --poc enable --cmd "whoami /all"
 ```
 
 A target is an IP address, a CIDR prefix, or a file of those. A file has one target per line. Blank lines and lines starting with `#` are ignored. Hostnames are rejected.
@@ -114,21 +115,52 @@ IPv4 prefixes are walked instead of stored. Every address in a prefix is scanned
 | `--json` | Write the machine-readable report to stdout. |
 | `--open-only` | Kept for compatibility. The text report already omits per-port lines. |
 | `--assume-confirmed` | Count every exposure candidate as confirmed. Test and lab runs only; headers do not prove the update is missing. |
-| `--poc` | `--poc enable` runs the `whoami` verification and fills `affected`. Any other value is a usage error. Off by default. |
+| `--poc` | `--poc enable` runs the check and fills `affected`. Any other value is a usage error. Off by default. |
+| `--cmd` | Command to run instead of `whoami`. Requires `--poc enable`. Its stdout and stderr are printed per host. |
+| `--winsxs` | WinSxS landing directory name or page path, repeatable. Replaces the embedded list. |
+| `--winsxs-file` | Read landing candidates from a file instead of the embedded list. |
+| `--base-path` | Application virtual directory, for example `/owa/auth`. Default `/`. |
+| `--dots` | Number of `...` traversal segments. Default 8; raise it for a deep webroot. |
+| `--max-segment` | http.sys `UrlSegmentMaxLength`. Default 260; raise it only if the target changed that registry value. |
+| `--read-retries` | Read-back attempts per landing page. Default 3 (1–10). |
 
 Ports 443 and 8443 try HTTPS first. Other ports try HTTP, then HTTPS. Redirects are not followed. By default only `GET /` is sent; `--poc enable` adds the two verification requests described below. Connections are direct. TLS certificate checks are disabled because targets are raw IP addresses.
 
-### PoC verification
+### PoC check and command execution
 
 `--poc enable` is off by default and only runs on endpoints the fingerprint identified as Microsoft IIS with ASP.NET Framework. An IIS-only endpoint, ASP.NET Core, and a host that did not answer over HTTP are skipped, and their JSON record has no `poc` value.
 
-One verification is two requests: the first starts `whoami` on the target with `cmd`, the second reads the account name back. The command is fixed in the binary. There is no flag that runs a different command, and nothing is executed on the machine that runs the scan. Both requests use `--timeout` as their per-request timeout.
+One run is two requests: the first starts `cmd` on the target, the second reads the output back. Without `--cmd` the command is `whoami`. With `--cmd` it is whatever you passed. Nothing is executed on the machine that runs the scan. Both requests use `--timeout` as their per-request timeout.
 
-A host counts as `affected` only when the read-back ends with the marker the command appends and the text before it is a single Windows account name. A truncated temp file, an error page, a reflected payload, or an access-denied message is rejected, so a failed check never fills `affected`. The failure reason is written to the detection file as `poc: failed (<reason>)`.
+Without `--cmd`, a host counts as `affected` only when the read-back ends with the marker the command appends and the text before it is a single Windows account name. A truncated temp file, an error page, a reflected payload, or an access-denied message is rejected. With `--cmd`, a host counts as `affected` when the read-back completes, because the command ran to the end.
 
-On a walked prefix every matching endpoint receives the verification, so a large range means many exploit requests. Point `--target` at specific hosts when you only need to confirm a few.
+The failure reason is written to the detection file as `poc: failed (<reason>)`.
 
-A failed verification does not change the exit code; a finished scan still exits 0.
+`--cmd` prints one block per host, so the result is readable even on a terminal:
+
+```text
+== 192.0.2.10:80  cmd: whoami /all
+nt authority\system
+--- stderr ---
+```
+
+#### .NET version coverage
+
+The chain needs an existing ASP.NET page that compiles as VB, and the only reliable one is a DCS-compressed `aspnet_webadmin\default.aspx` inside `C:\Windows\WinSxS`. Its directory name ends in a content hash that cannot be derived offline, and every .NET Framework build has its own. The scanner therefore walks a candidate list and stops at the first page that compiles.
+
+The embedded list has 51 entries covering .NET Framework 2.0 through 4.8.1 on Windows 7 through Windows 11 and Windows Server 2008 R2 through 2025, including ARM64. In-box builds come first, offline-installer builds last, so a common target stops early. You normally do not need to touch it. Three cases need a change:
+
+- **The build is not in the list.** Get the name from the target with `dir C:\Windows\WinSxS\*aspnet_webadmin* /b` and pass it with `--winsxs`, or put it in a file and pass `--winsxs-file`.
+- **The webroot is nested deeply.** Raise `--dots`; each `...` climbs one directory level.
+- **`UrlSegmentMaxLength` was raised on the target.** Raise `--max-segment` to match.
+
+A directory that exists is not automatically usable: an uncompressed C# page fails to compile as VB and produces a 500. A usable page starts with `DCS\x01`; `--winsxs-file` entries are tried in order, so put the confirmed ones first.
+
+If every candidate returns 404, the traversal did not land: check that the webroot is on the `C:` drive, and that the .NET Framework build matches a listed entry. A 400 at every candidate usually means `targetFramework >= 4.6.2`, where `...` is no longer treated as `..`, and the vulnerability does not apply.
+
+On a walked prefix every matching endpoint receives the check, so a large range means many exploit requests. Point `--target` at specific hosts when you only need to confirm a few.
+
+A failed check does not change the exit code; a finished scan still exits 0.
 
 ## Output
 
@@ -155,7 +187,7 @@ That file is not a list of confirmed findings. With `--poc enable`, if more than
 
 `--json` includes every port record for a small scan. For a walked prefix it keeps the counts and the exposure candidates, not every closed port.
 
-With `--poc enable` the JSON report adds `poc` and `exploit_probe` at the top level, `counts.affected` when at least one host was verified, and per record `poc` with the value `verified` or `failed`. A verified record also carries `affected: true` and `poc_output` with the account name. `affected` is omitted, not empty, when nothing was verified. `exploit_probe` is true when at least one verification request left the scanner.
+With `--poc enable` the JSON report adds `poc` and `exploit_probe` at the top level, `poc_command` when `--cmd` was used, `counts.affected` when at least one host was affected, and per record `poc` with the value `verified`, `executed`, or `failed`. An affected record also carries `affected: true`, `poc_command`, and `poc_output` with the stdout; `poc_stderr` appears when the command wrote to stderr. `affected` is omitted, not empty, when nothing was affected. `exploit_probe` is true when at least one check request left the scanner.
 
 Color is used only on a terminal. Output stays plain when `NO_COLOR` is set or `TERM=dumb`.
 

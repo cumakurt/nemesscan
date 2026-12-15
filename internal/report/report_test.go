@@ -573,3 +573,72 @@ func TestPocVerificationFillsAffected(t *testing.T) {
 		t.Fatalf("detection report lost the poc result:\n%s", body)
 	}
 }
+
+func TestCommandOutputPrintsPerHostBlocks(t *testing.T) {
+	summary := scan.Summary{
+		Poc:        true,
+		PocCommand: "whoami /all",
+		Results: []scan.EndpointResult{
+			{
+				IP: "192.0.2.10", Port: 80, Affected: true,
+				PocStatus: "executed", PocCommand: "whoami /all",
+				PocOutput: "nt authority\\system", PocStderr: "warning",
+			},
+			{
+				IP: "192.0.2.11", Port: 80,
+				PocStatus: "failed", PocDetail: "no landing page",
+			},
+		},
+	}
+	var buf bytes.Buffer
+	if err := WriteCommandOutput(&buf, summary); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	for _, want := range []string{
+		"== 192.0.2.10:80  cmd: whoami /all",
+		"nt authority\\system",
+		"--- stderr ---",
+		"warning",
+		"== 192.0.2.11:80  cmd: whoami /all",
+		"no output: no landing page",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q:\n%s", want, got)
+		}
+	}
+
+	// The verification path keeps the one-line report.
+	var none bytes.Buffer
+	if err := WriteCommandOutput(&none, scan.Summary{Poc: true}); err != nil {
+		t.Fatal(err)
+	}
+	if none.Len() != 0 {
+		t.Fatalf("output for a scan without --cmd:\n%s", none.String())
+	}
+
+	summary.Results = summary.Results[:1]
+	var raw bytes.Buffer
+	if err := WriteJSON(&raw, summary, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		PocCommand string `json:"poc_command"`
+		Results    []struct {
+			PocStatus  string `json:"poc"`
+			PocCommand string `json:"poc_command"`
+			PocOutput  string `json:"poc_output"`
+			PocStderr  string `json:"poc_stderr"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(raw.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.PocCommand != "whoami /all" || len(doc.Results) != 1 {
+		t.Fatalf("document: %+v", doc)
+	}
+	r := doc.Results[0]
+	if r.PocStatus != "executed" || r.PocCommand != "whoami /all" || r.PocOutput == "" || r.PocStderr != "warning" {
+		t.Fatalf("result: %+v", r)
+	}
+}

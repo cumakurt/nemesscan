@@ -83,8 +83,15 @@ func run(args []string) int {
 			jsonAffected = ""
 		}
 		writeErr = report.WriteJSON(os.Stdout, summary, jsonAffected, jsonDetected)
-	} else if !interactive {
-		writeLines(os.Stdout)
+	} else {
+		if !interactive {
+			writeLines(os.Stdout)
+		}
+		if summary.PocCommand != "" && !cancelled && writeErr == nil {
+			// The command output is the deliverable, so it is printed after
+			// the status line, on a terminal too.
+			writeErr = report.WriteCommandOutput(os.Stdout, summary)
+		}
 	}
 	if writeErr != nil {
 		fmt.Fprintln(os.Stderr, "error:", writeErr)

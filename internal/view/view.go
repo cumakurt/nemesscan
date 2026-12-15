@@ -31,7 +31,10 @@ type Snapshot struct {
 	Confirmed       int64
 	// Poc enables the affected field and list. Without it the report has no
 	// affected value at all.
-	Poc            bool
+	Poc bool
+	// PocExec is true when an operator command ran, so the account name is not
+	// on the line; its output is printed as a block below the status line.
+	PocExec        bool
 	Affected       int64
 	AffectedAddrs  []AffectedHost
 	ConfirmedAddrs []string
@@ -82,7 +85,7 @@ func Line(p style.Painter, s Snapshot) string {
 			b.WriteString(p.Critical(host.Addr))
 			b.WriteByte(' ')
 			b.WriteString(p.Critical("affected"))
-			if host.Output != "" {
+			if host.Output != "" && !s.PocExec {
 				b.WriteString(p.Dim(" whoami="))
 				b.WriteString(host.Output)
 			}

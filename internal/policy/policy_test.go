@@ -6,6 +6,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,9 +27,16 @@ var forbidden = []string{
 	"WinSxS",
 }
 
-// pocDir is the only package allowed to carry the request chain. It is the
-// opt-in --poc verification, and it must stay a fixed whoami check.
+// pocDir is the only package allowed to carry the request chain.
 const pocDir = "internal/poc"
+
+// allowedInFile lists words that a file needs for a user-facing flag name even
+// though they are exploit vocabulary. The flag names mirror the reference
+// implementation, so operators can switch between the two.
+var allowedInFile = map[string][]string{
+	"internal/cli/cli.go":      {"winsxs", "WinSxS", "UrlSegmentMaxLength"},
+	"internal/cli/cli_test.go": {"winsxs"},
+}
 
 func TestGoSourcesDoNotContainExploitMarkers(t *testing.T) {
 	root := moduleRoot(t)
@@ -47,6 +55,7 @@ func TestGoSourcesDoNotContainExploitMarkers(t *testing.T) {
 			return nil
 		}
 		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
 		if isPocPath(rel) {
 			return nil
 		}
@@ -55,7 +64,11 @@ func TestGoSourcesDoNotContainExploitMarkers(t *testing.T) {
 			return err
 		}
 		text := string(body)
+		allowed := allowedInFile[rel]
 		for _, needle := range forbidden {
+			if slices.Contains(allowed, needle) {
+				continue
+			}
 			if strings.Contains(text, needle) {
 				t.Errorf("%s contains exploit marker %q", rel, needle)
 			}
@@ -72,10 +85,10 @@ func isPocPath(rel string) bool {
 	return rel == pocDir || strings.HasPrefix(rel, pocDir+"/")
 }
 
-// TestPocPackageRunsOnlyTheFixedCommand keeps the verification from growing
-// into a general command runner: no local execution, no operator-supplied
-// command, and no --cmd flag.
-func TestPocPackageRunsOnlyTheFixedCommand(t *testing.T) {
+// TestCommandExecutionStaysBehindThePocSwitch keeps the dangerous path
+// opt-in and local-execution free. --cmd exists by request, but it must not run
+// without --poc enable, and it must never touch the scanning host.
+func TestCommandExecutionStaysBehindThePocSwitch(t *testing.T) {
 	root := moduleRoot(t)
 	pocFiles, err := filepath.Glob(filepath.Join(root, pocDir, "*.go"))
 	if err != nil {
@@ -97,41 +110,30 @@ func TestPocPackageRunsOnlyTheFixedCommand(t *testing.T) {
 		if strings.Contains(text, "exec.Command") {
 			t.Errorf("%s must not build local commands", rel)
 		}
+		if strings.Contains(text, "Runtime.exec") || strings.Contains(text, "/bin/sh") {
+			t.Errorf("%s must not run a local shell", rel)
+		}
 	}
 	pocSource, err := os.ReadFile(filepath.Join(root, pocDir, "poc.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(pocSource), `VerifiedCommand = "whoami"`) {
-		t.Error("the poc package must run the fixed whoami command")
+	if !strings.Contains(string(pocSource), `VerifyCommand = "whoami"`) {
+		t.Error("verification must default to the fixed whoami command")
 	}
 
-	cliSource, err := os.ReadFile(filepath.Join(root, "internal", "cli", "cli.go"))
+	// --cmd must require --poc enable. Without the switch the scanner sends
+	// only GET /, so an operator command can never leave it by accident.
+	var sink bytes.Buffer
+	if _, err := cli.Parse([]string{"--target", "192.0.2.10", "--cmd", "whoami"}, &sink); !errors.Is(err, cli.ErrUsage) {
+		t.Errorf("--cmd without --poc enable must be a usage error, got %v", err)
+	}
+	cfg, err := cli.Parse([]string{"--target", "192.0.2.10", "--poc", "enable", "--cmd", "whoami"}, &sink)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, flag := range []string{`"cmd"`, `"command"`, `"exec"`} {
-		if strings.Contains(string(cliSource), "fs.String("+flag) {
-			t.Errorf("cli registers a %s flag; the poc command must stay fixed", flag)
-		}
-	}
-}
-
-func moduleRoot(t *testing.T) string {
-	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("go.mod not found")
-		}
-		dir = parent
+	if !cfg.Options.Poc || cfg.Options.PocCommand != "whoami" {
+		t.Errorf("--cmd was not applied: %+v", cfg.Options)
 	}
 }
 
@@ -181,4 +183,22 @@ func helpFlags(usage string) []string {
 		out = append(out, name)
 	}
 	return out
+}
+
+func moduleRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("go.mod not found")
+		}
+		dir = parent
+	}
 }

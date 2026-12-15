@@ -33,6 +33,7 @@ type document struct {
 	ExploitProbe    bool                  `json:"exploit_probe"`
 	AssumeConfirmed bool                  `json:"assume_confirmed"`
 	Poc             bool                  `json:"poc"`
+	PocCommand      string                `json:"poc_command,omitempty"`
 	Hosts           int64                 `json:"hosts"`
 	FullResults     bool                  `json:"full_results"`
 	Ports           []int                 `json:"ports"`
@@ -123,6 +124,7 @@ func snapshot(summary scan.Summary, affectedFile string) view.Snapshot {
 		Confirmed:       summary.Counts.Confirmed,
 		Affected:        int64(len(pocHosts)),
 		Poc:             summary.Poc,
+		PocExec:         strings.TrimSpace(summary.PocCommand) != "",
 		AffectedAddrs:   affectedAddrs,
 		ConfirmedAddrs:  confirmed,
 		AffectedFile:    affectedFile,
@@ -342,8 +344,10 @@ func detectionRecords(summary scan.Summary) [][]string {
 		}
 		if res.PocStatus != "" {
 			pocLine := "  poc: " + res.PocStatus
-			if res.PocOutput != "" {
+			if res.PocStatus == "verified" && res.PocOutput != "" {
 				pocLine += " whoami=" + res.PocOutput
+			} else if res.PocStatus == "executed" {
+				pocLine += " cmd=" + res.PocCommand
 			}
 			if res.PocDetail != "" {
 				pocLine += " (" + res.PocDetail + ")"
@@ -420,6 +424,36 @@ func anyPocProbe(summary scan.Summary) bool {
 	return false
 }
 
+// WriteCommandOutput prints the stdout and stderr of an operator command per
+// host, one block each. It prints nothing when --cmd was not used, so the
+// one-line report stays one line for a plain scan and for the whoami check.
+func WriteCommandOutput(w io.Writer, summary scan.Summary) error {
+	if strings.TrimSpace(summary.PocCommand) == "" {
+		return nil
+	}
+	for _, res := range summary.Results {
+		if res.PocStatus != "executed" && res.PocStatus != "failed" {
+			continue
+		}
+		addr := net.JoinHostPort(res.IP, strconv.Itoa(res.Port))
+		if _, err := fmt.Fprintf(w, "== %s  cmd: %s\n", addr, summary.PocCommand); err != nil {
+			return err
+		}
+		if res.PocStatus != "executed" {
+			fmt.Fprintf(w, "no output: %s\n", res.PocDetail)
+			continue
+		}
+		if res.PocOutput != "" {
+			fmt.Fprintln(w, res.PocOutput)
+		}
+		if res.PocStderr != "" {
+			fmt.Fprintln(w, "--- stderr ---")
+			fmt.Fprintln(w, res.PocStderr)
+		}
+	}
+	return nil
+}
+
 // WriteJSON writes the machine-readable report.
 // exploit_probe is true only when --poc sent the verification chain.
 // affected is omitted unless --poc verified a host.
@@ -432,6 +466,7 @@ func WriteJSON(w io.Writer, summary scan.Summary, affectedFile, detectedFile str
 		ExploitProbe:    anyPocProbe(summary),
 		AssumeConfirmed: summary.AssumeConfirmed,
 		Poc:             summary.Poc,
+		PocCommand:      summary.PocCommand,
 		Hosts:           summary.Hosts,
 		Ports:           summary.Ports,
 		Counts:          summary.Counts,
