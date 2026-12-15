@@ -49,27 +49,15 @@ func TestLoadRejectsNamesAndHugePrefixes(t *testing.T) {
 	}
 }
 
-func TestWholeIPv4SpaceStreams(t *testing.T) {
-	set, err := Load([]string{"0.0.0.0/0"}, "")
-	if err != nil {
-		t.Fatal(err)
+func TestWholeIPv4SpaceIsRejected(t *testing.T) {
+	if _, err := Load([]string{"0.0.0.0/0"}, ""); err == nil {
+		t.Fatal("expected 0.0.0.0/0 to be rejected")
 	}
-	if set.HostCount() != 1<<32 || len(set.Addrs) != 0 || len(set.Spans) != 1 {
-		t.Fatalf("set: %+v count %d", set, set.HostCount())
-	}
-	if set.Spans[0].First.String() != "0.0.0.0" || set.Spans[0].Count != 1<<32 {
-		t.Fatalf("span: %+v", set.Spans[0])
+	if _, err := Load([]string{"0.0.0.0/1", "128.0.0.0/1"}, ""); err == nil {
+		t.Fatal("expected the two halves of the IPv4 space to be rejected")
 	}
 
-	set, err = Load([]string{"0.0.0.0/1", "128.0.0.0/1", "192.0.2.10"}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if set.HostCount() != 1<<32 || len(set.Addrs) != 0 || len(set.Spans) != 1 {
-		t.Fatalf("merged set: %+v count %d", set, set.HostCount())
-	}
-
-	set, err = Load([]string{"10.0.0.0/8"}, "")
+	set, err := Load([]string{"10.0.0.0/8"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

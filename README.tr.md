@@ -64,12 +64,11 @@ Programı bu dizinden `./nemesscan` olarak çalıştırın veya dizini `PATH` de
 ./nemesscan --target 192.0.2.0/24
 ./nemesscan -f targets.txt --port 80,443,8080
 ./nemesscan --target 192.0.2.10 --port 8080-8082 --json
-./nemesscan --target 0.0.0.0/0
 ```
 
 Hedef bir IP adresi, CIDR öneki veya bunları içeren bir dosyadır. Dosyada satır başına bir hedef yazılır. Boş satırlar ve `#` ile başlayan satırlar yok sayılır. Ana makine adı kabul edilmez.
 
-IPv4 önekleri, `0.0.0.0/0` dahil, bellekte tek tek açılmaz. Adresler taranırken sırayla dolaşılır. Konak sayısı için bir üst sınır yoktur. Önekteki her adres, ağ ve yayın adresleri dahil, taranır.
+IPv4 önekleri bellekte tek tek açılmaz. Adresler taranırken sırayla dolaşılır. Önekteki her adres, ağ ve yayın adresleri dahil, taranır. `0.0.0.0/0` tüm IPv4 adres alanını kapsadığı için reddedilir.
 
 ## Seçenekler
 

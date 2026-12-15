@@ -58,12 +58,9 @@ func TestParseFileAndCustomPorts(t *testing.T) {
 }
 
 func TestParseWholeIPv4Space(t *testing.T) {
-	cfg, err := Parse([]string{"--target", "0.0.0.0/0"}, io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cfg.Options.Hosts) != 0 || len(cfg.Options.Spans) != 1 || cfg.Options.Spans[0].Count != 1<<32 {
-		t.Fatalf("spans: %+v hosts %d", cfg.Options.Spans, len(cfg.Options.Hosts))
+	_, err := Parse([]string{"--target", "0.0.0.0/0"}, io.Discard)
+	if !errors.Is(err, ErrUsage) {
+		t.Fatalf("whole IPv4 space: %v", err)
 	}
 }
 

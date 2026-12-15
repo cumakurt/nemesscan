@@ -62,8 +62,8 @@ Usage:
 
 Targets are IP addresses or CIDR prefixes. A file has one target per line.
 Blank lines and lines starting with # are ignored. Every address in a prefix
-is scanned. IPv4 prefixes, including 0.0.0.0/0, are walked without storing
-every address. There is no host-count limit.
+is scanned. IPv4 prefixes are walked without storing every address.
+0.0.0.0/0 is rejected because it is the entire IPv4 address space.
 
 The default ports are 80, 443, and 8080. --port replaces that list.
 Connect and fingerprint run at the same time. --concurrency is the worker

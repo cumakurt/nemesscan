@@ -100,6 +100,9 @@ func Load(specs []string, path string) (Set, error) {
 	}
 
 	spans = mergeSpans(spans)
+	if err := rejectFullIPv4(spans); err != nil {
+		return Set{}, err
+	}
 	addrs = withoutCovered(addrs, spans)
 	slices.SortFunc(addrs, func(a, b netip.Addr) int { return a.Compare(b) })
 	addrs = dedupeSorted(addrs)
@@ -170,6 +173,9 @@ func expandPrefix(prefix netip.Prefix) ([]netip.Addr, *Span, error) {
 		return nil, nil, fmt.Errorf("prefix %s has more than %d addresses", prefix, HardMaxHosts)
 	}
 	n := uint64(1) << uint(bits)
+	if addr.Is4() && n >= 1<<32 {
+		return nil, nil, fmt.Errorf("prefix %s scans the entire IPv4 address space and is not allowed", prefix)
+	}
 	if addr.Is4() {
 		return nil, &Span{First: addr, Count: n}, nil
 	}
@@ -223,6 +229,16 @@ func mergeSpans(spans []Span) []Span {
 		out[i] = Span{First: addrFromIPv4(rg.start), Count: rg.end - uint64(rg.start)}
 	}
 	return out
+}
+
+func rejectFullIPv4(spans []Span) error {
+	for _, sp := range spans {
+		start, ok := ipv4Index(sp.First)
+		if ok && start == 0 && sp.Count >= 1<<32 {
+			return fmt.Errorf("0.0.0.0/0 scans the entire IPv4 address space and is not allowed")
+		}
+	}
+	return nil
 }
 
 func withoutCovered(addrs []netip.Addr, spans []Span) []netip.Addr {

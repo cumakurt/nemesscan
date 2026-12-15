@@ -64,12 +64,11 @@ Run it from this directory as `./nemesscan`, or add the directory to `PATH`.
 ./nemesscan --target 192.0.2.0/24
 ./nemesscan -f targets.txt --port 80,443,8080
 ./nemesscan --target 192.0.2.10 --port 8080-8082 --json
-./nemesscan --target 0.0.0.0/0
 ```
 
 A target is an IP address, a CIDR prefix, or a file of those. A file has one target per line. Blank lines and lines starting with `#` are ignored. Hostnames are rejected.
 
-IPv4 prefixes, including `0.0.0.0/0`, are walked instead of stored. There is no host-count limit. Every address in a prefix is scanned, including the network and broadcast addresses.
+IPv4 prefixes are walked instead of stored. Every address in a prefix is scanned, including the network and broadcast addresses. `0.0.0.0/0` is rejected because it is the entire IPv4 address space.
 
 ## Options
 
