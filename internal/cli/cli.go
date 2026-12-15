@@ -46,9 +46,10 @@ func Parse(args []string, stderr io.Writer) (Config, error) {
 The scanner connects to TCP ports, then sends GET / when a port is open.
 IIS together with ASP.NET Framework is an exposure candidate for
 CVE-2026-142748. Any identified IIS service is an exposure candidate for
-CVE-2026-105519. Neither finding is confirmed. This program does not send
-an exploit request. Response headers do not show whether the 2026-12-08
-.NET Framework update or the 2026-12-10 Windows update is installed.
+CVE-2026-105519. Neither finding is confirmed. No exploit request is sent
+unless --poc enable is passed. Response headers do not show whether the
+2026-12-08 .NET Framework update or the 2026-12-10 Windows update is
+installed.
 
 Developer: Cuma KURT <cumakurt@gmail.com>
 https://github.com/cumakurt/nemesscan
@@ -61,6 +62,7 @@ Usage:
   nemesscan --target 192.0.2.0/24
   nemesscan --file targets.txt --port 80,443,8080
   nemesscan --target 192.0.2.10 --port 8080-8082 --json
+  nemesscan --target 192.0.2.10 --poc enable
 
 Targets are IP addresses or CIDR prefixes. A file has one target per line.
 Blank lines and lines starting with # are ignored. Every address in a prefix
@@ -74,8 +76,9 @@ one line while the scan runs. Exposure candidates are written, with IP
 details, to nemesscan-detected-YYYYMMDD-HHMMSS-<pid>.txt and the next line
 shows that path. Those rows are not confirmed findings, unless
 --assume-confirmed marks them as assumed. The line lists confirmed
-hosts. When more than 10 hosts are confirmed, the list is written to
-nemesscan-affected-*.txt and the line shows the file path.
+hosts. With --poc enable, verified hosts are listed as affected, and when
+more than 10 were verified that list is written to nemesscan-affected-*.txt
+and the line shows the file path.
 Ctrl+C stops the scan and keeps exposure candidates found so far.
 Up to 10 stay on the line. More than 10 are written to
 nemesscan-detected-*.txt and the path is printed on the next line.
@@ -84,15 +87,17 @@ Those rows are not confirmed findings unless --assume-confirmed is set.
 lab runs. It is off by default and the line marks those hosts as assumed.
 The headers still do not show whether the updates are installed, so the
 result is an assumption, not proof.
---poc enable runs the CVE-2026-142748 verification chain against exposure
-candidates: it starts whoami on the target and reads the account name back.
-Only a complete account name marks the host affected. Without --poc enable
-the report has no affected value at all. This sends an exploit request; use
-it only on systems you own or are written-authorized to test.
 Use --json for the full per-port records. A walked prefix keeps counts and
 exposure candidates in that report, not every closed port.
 Connections are direct. TLS certificate checks are disabled because targets
-are raw IP addresses; only a public GET / is sent.
+are raw IP addresses; by default only a public GET / is sent.
+
+--poc enable runs the CVE-2026-142748 verification chain: it starts whoami
+on the target and reads the account name back. The command is fixed; no flag
+runs another one. Only a complete account name marks the host affected, and
+without this switch the report has no affected value at all. This sends an
+exploit request; use it only on systems you own or are written-authorized to
+test.
 
 Scan only systems you are allowed to test.
 
@@ -118,7 +123,7 @@ Scan only systems you are allowed to test.
 	})
 
 	connectRaw := fs.String("connect-timeout", "2s", "TCP connect timeout (100ms to 30s)")
-	httpRaw := fs.String("timeout", "5s", "HTTP fingerprint timeout (100ms to 60s)")
+	httpRaw := fs.String("timeout", "5s", "HTTP request timeout, fingerprint and poc (100ms to 60s)")
 	concurrency := fs.Int("concurrency", 256, "Workers for connect and for fingerprint (1-512 each)")
 	asJSON := fs.Bool("json", false, "Write a JSON report to stdout")
 	openOnly := fs.Bool("open-only", false, "Accepted for compatibility; the text report already omits per-port lines")

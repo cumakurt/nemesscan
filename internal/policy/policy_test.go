@@ -1,10 +1,15 @@
 package policy
 
 import (
+	"bytes"
+	"errors"
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"nemesscan/internal/cli"
 )
 
 // forbidden marks exploit-only material that must not leave internal/poc.
@@ -128,4 +133,52 @@ func moduleRoot(t *testing.T) string {
 		}
 		dir = parent
 	}
+}
+
+// TestEveryFlagIsDocumented keeps the READMEs from drifting again: a flag
+// that --help lists must appear in both README option tables.
+func TestEveryFlagIsDocumented(t *testing.T) {
+	var usage bytes.Buffer
+	if _, err := cli.Parse([]string{"--help"}, &usage); !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("help: %v", err)
+	}
+	flags := helpFlags(usage.String())
+	if len(flags) < 5 {
+		t.Fatalf("only %d flags found in the help text", len(flags))
+	}
+	root := moduleRoot(t)
+	for _, name := range []string{"README.md", "README.tr.md"} {
+		body, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(body)
+		for _, fl := range flags {
+			// Short flags are documented together with their long form,
+			// for example "| `--target`, `-t` |".
+			if strings.Contains(text, "`--"+fl+"`") || strings.Contains(text, "`-"+fl+"`") {
+				continue
+			}
+			t.Errorf("%s does not document --%s", name, fl)
+		}
+	}
+}
+
+// helpFlags returns the long flag names listed by PrintDefaults.
+func helpFlags(usage string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, line := range strings.Split(usage, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "-") || strings.HasPrefix(line, "--") {
+			continue
+		}
+		name, _, _ := strings.Cut(strings.TrimPrefix(line, "-"), " ")
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
 }

@@ -4,7 +4,7 @@
 
 nemesscan looks for Microsoft IIS and for ASP.NET Framework on IIS. By default it sends only `GET /` and no exploit request.
 
-`--poc enable` adds an opt-in verification for `CVE-2026-142748`: it sends the request chain for that CVE, runs `whoami` on the target, and reads the account name back. A host is listed as `affected` only when a complete account name returns. This is the only command the scanner can run, and it is never sent unless `--poc enable` is on. It changes no data on the target, but it is still an exploit request: use it only on systems you own or are written-authorized to test.
+`--poc enable` adds an opt-in verification for `CVE-2026-142748`. On an endpoint that looks like IIS with ASP.NET Framework it sends the request chain for that CVE, runs `whoami` on the target, and reads the account name back. A host is listed as `affected` only when a complete account name returns. This is the only command the scanner can run, and it is never sent unless `--poc enable` is on. It changes no data on the target, but it is still an exploit request: use it only on systems you own or are written-authorized to test.
 
 `CVE-2026-142748` is counted when IIS and ASP.NET Framework markers are both present. `CVE-2026-105519` is counted when Microsoft IIS itself is identified. Both counts are exposure candidates, not confirmed findings. Headers do not show whether the 2026-12-08 .NET Framework update or the 2026-12-10 Windows update is installed. `X-AspNet-Version` is the CLR family, not a patch level.
 
@@ -21,7 +21,7 @@ Scan only systems you are allowed to test.
 
 ## Closing a finding
 
-An exposure candidate means the product was seen. It does not prove the security update is missing. `confirmed` stays 0 because this scanner does not send an exploit request; only `--assume-confirmed` fills that count, and it marks the result as assumed. To be sure, check the update record on that server. The detection file is the list of servers to check.
+An exposure candidate means the product was seen. It does not prove the security update is missing. Header evidence never fills `confirmed` or `affected`: `confirmed` is only filled by `--assume-confirmed`, and `affected` only by a completed `--poc enable` check. To be sure, check the update record on that server. The detection file is the list of servers to check; an `affected` row tells you the code execution was proven there, not which update is missing.
 
 Install both updates. One does not replace the other.
 
@@ -65,6 +65,8 @@ On Debian or Kali:
 sudo apt install golang-go
 ```
 
+The distribution package must be Go 1.22 or newer. When it is older, install the official toolchain from [go.dev/dl](https://go.dev/dl/) instead.
+
 2. Enter the project directory, the one that contains the `Makefile`:
 
 ```sh
@@ -92,11 +94,12 @@ Run it from this directory as `./nemesscan`, or add the directory to `PATH`.
 ./nemesscan --target 192.0.2.0/24
 ./nemesscan -f targets.txt --port 80,443,8080
 ./nemesscan --target 192.0.2.10 --port 8080-8082 --json
+./nemesscan --target 192.0.2.10 --poc enable
 ```
 
 A target is an IP address, a CIDR prefix, or a file of those. A file has one target per line. Blank lines and lines starting with `#` are ignored. Hostnames are rejected.
 
-IPv4 prefixes are walked instead of stored. Every address in a prefix is scanned, including the network and broadcast addresses. `0.0.0.0/0` is rejected because it is the entire IPv4 address space.
+IPv4 prefixes are walked instead of stored. Every address in a prefix is scanned, including the network and broadcast addresses. `0.0.0.0/0` is rejected because it is the entire IPv4 address space. An IPv6 prefix is expanded in memory and is limited to 65536 addresses.
 
 ## Options
 
@@ -106,14 +109,26 @@ IPv4 prefixes are walked instead of stored. Every address in a prefix is scanned
 | `--file`, `-f` | Target file. |
 | `--port` | Ports or ranges. Default `80,443,8080`. Replaces that list. At most 128 ports. |
 | `--connect-timeout` | TCP connect timeout. Default `2s` (100ms–30s). |
-| `--timeout` | HTTP fingerprint timeout. Default `5s` (100ms–60s). |
+| `--timeout` | HTTP request timeout for the fingerprint and the PoC requests. Default `5s` (100ms–60s). |
 | `--concurrency` | Workers for the connect pool and for the fingerprint pool. Default 256, maximum 512. |
 | `--json` | Write the machine-readable report to stdout. |
 | `--open-only` | Kept for compatibility. The text report already omits per-port lines. |
 | `--assume-confirmed` | Count every exposure candidate as confirmed. Test and lab runs only; headers do not prove the update is missing. |
-| `--poc` | `--poc enable` runs the `whoami` verification on exposure candidates and fills `affected`. Any other value is a usage error. Off by default. |
+| `--poc` | `--poc enable` runs the `whoami` verification and fills `affected`. Any other value is a usage error. Off by default. |
 
-Ports 443 and 8443 try HTTPS first. Other ports try HTTP, then HTTPS. Redirects are not followed. Only `GET /` is sent. Connections are direct. TLS certificate checks are disabled because targets are raw IP addresses.
+Ports 443 and 8443 try HTTPS first. Other ports try HTTP, then HTTPS. Redirects are not followed. By default only `GET /` is sent; `--poc enable` adds the two verification requests described below. Connections are direct. TLS certificate checks are disabled because targets are raw IP addresses.
+
+### PoC verification
+
+`--poc enable` is off by default and only runs on endpoints the fingerprint identified as Microsoft IIS with ASP.NET Framework. An IIS-only endpoint, ASP.NET Core, and a host that did not answer over HTTP are skipped, and their JSON record has no `poc` value.
+
+One verification is two requests: the first starts `whoami` on the target with `cmd`, the second reads the account name back. The command is fixed in the binary. There is no flag that runs a different command, and nothing is executed on the machine that runs the scan. Both requests use `--timeout` as their per-request timeout.
+
+A host counts as `affected` only when the read-back ends with the marker the command appends and the text before it is a single Windows account name. A truncated temp file, an error page, a reflected payload, or an access-denied message is rejected, so a failed check never fills `affected`. The failure reason is written to the detection file as `poc: failed (<reason>)`.
+
+On a walked prefix every matching endpoint receives the verification, so a large range means many exploit requests. Point `--target` at specific hosts when you only need to confirm a few.
+
+A failed verification does not change the exit code; a finished scan still exits 0.
 
 ## Output
 
@@ -121,7 +136,11 @@ On a terminal, the summary and the progress stay on one line. The line is update
 
 A finished scan lists only `confirmed` addresses on the line. This scanner does not confirm either finding from headers, so that list stays empty unless `--assume-confirmed` is set. With that switch every exposure candidate is listed as `confirmed (assumed)`.
 
-The `affected` field and list exist only with `--poc enable`. Without it, neither the line nor the JSON report contains an `affected` value. With it, a host appears as `192.0.2.10:80 affected whoami=<account>` only when the verification returned a complete account name; a failed check stays out of `affected`.
+The `affected` field and list exist only with `--poc enable`. Without it, neither the line nor the JSON report contains an `affected` value. With it, a host appears as `192.0.2.10:80 affected whoami=<account>` only when the verification returned a complete account name; a failed check stays out of `affected`. Verified hosts are listed before any `confirmed` entry, and `--assume-confirmed` does not change them:
+
+```text
+nemesscan  ... confirmed 1  affected 1  192.0.2.10:80 affected whoami=nt authority\system  192.0.2.10:80 confirmed (assumed)
+```
 
 The line shows separate counts for `CVE-2026-142748` and `CVE-2026-105519`.
 
@@ -132,9 +151,11 @@ Ctrl+C stops the scan and keeps exposure candidates found so far. Each kept addr
 - Up to 10 addresses stay on the line.
 - More than 10 are written to `nemesscan-detected-*.txt`, and the path is printed on the next line.
 
-That file is not a list of confirmed findings. With `--poc enable`, if more than 10 hosts were verified, that list is written to `nemesscan-affected-*.txt` with the account name for each host.
+That file is not a list of confirmed findings. With `--poc enable`, if more than 10 hosts were verified, that list is written to `nemesscan-affected-*.txt` with the account name for each host. That file is written only for a finished scan; a scan stopped with Ctrl+C keeps the detection list instead.
 
 `--json` includes every port record for a small scan. For a walked prefix it keeps the counts and the exposure candidates, not every closed port.
+
+With `--poc enable` the JSON report adds `poc` and `exploit_probe` at the top level, `counts.affected` when at least one host was verified, and per record `poc` with the value `verified` or `failed`. A verified record also carries `affected: true` and `poc_output` with the account name. `affected` is omitted, not empty, when nothing was verified. `exploit_probe` is true when at least one verification request left the scanner.
 
 Color is used only on a terminal. Output stays plain when `NO_COLOR` is set or `TERM=dumb`.
 
