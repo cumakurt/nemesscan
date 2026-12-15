@@ -1,0 +1,518 @@
+// Package scan connects to TCP ports and fingerprints open HTTP services
+// at the same time.
+package scan
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/netip"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"nemesscan/internal/fingerprint"
+	"nemesscan/internal/style"
+	"nemesscan/internal/targets"
+	"nemesscan/internal/view"
+)
+
+const (
+	// VerdictClosed means the TCP connect failed.
+	VerdictClosed = "closed"
+	// VerdictNoHTTP means the port accepted TCP but did not speak HTTP or HTTPS.
+	VerdictNoHTTP = "no_http"
+	// VerdictCancelled means the scan stopped before this target was finished.
+	VerdictCancelled = "cancelled"
+)
+
+// EndpointResult is one IP and port after both scan phases.
+// Confirmed and ExploitProbe stay false: this scanner never sends an exploit request.
+type EndpointResult struct {
+	IP              string   `json:"ip"`
+	Port            int      `json:"port"`
+	Open            bool     `json:"open"`
+	Scheme          string   `json:"scheme,omitempty"`
+	Status          int      `json:"status,omitempty"`
+	Server          string   `json:"server,omitempty"`
+	Stack           string   `json:"stack,omitempty"`
+	IIS             bool     `json:"iis"`
+	ASPNETFramework bool     `json:"aspnet_framework"`
+	ASPNETCore      bool     `json:"aspnet_core"`
+	Markers         []string `json:"markers,omitempty"`
+	Verdict         string   `json:"verdict"`
+	Confirmed       bool     `json:"confirmed"`
+	ExploitProbe    bool     `json:"exploit_probe"`
+	Detail          string   `json:"detail"`
+}
+
+// Counts summarizes a finished or interrupted scan.
+type Counts struct {
+	Open       int64 `json:"open"`
+	HTTP       int64 `json:"http"`
+	IIS        int64 `json:"iis"`
+	Candidates int64 `json:"exposure_candidates"`
+	Confirmed  int64 `json:"confirmed"`
+}
+
+// Summary is the full scan result.
+// FullResults is false when a prefix was walked and only exposure candidates were kept.
+type Summary struct {
+	Hosts         int64            `json:"hosts"`
+	Ports         []int            `json:"ports"`
+	Results       []EndpointResult `json:"results"`
+	Counts        Counts           `json:"counts"`
+	Dialed        int64            `json:"-"`
+	Jobs          int64            `json:"-"`
+	Fingerprinted int64            `json:"-"`
+	FullResults   bool             `json:"-"`
+}
+
+// Options controls one scan. Zero timeouts and concurrency are replaced
+// with defaults.
+type Options struct {
+	Hosts          []netip.Addr
+	Spans          []targets.Span
+	Ports          []int
+	ConnectTimeout time.Duration
+	HTTPTimeout    time.Duration
+	Concurrency    int
+	Status         io.Writer
+	// Live redraws one status line. When nil, Run creates a rewriter for Status.
+	Live *style.Rewriter
+}
+
+type job struct {
+	ip   netip.Addr
+	port int
+}
+
+// Run dials every host and port and, as soon as a port accepts, fingerprints
+// it on a separate worker pool. Connects do not wait for HTTP. Each index is
+// written by only one worker. The summary is populated even when err is
+// context.Canceled.
+func Run(ctx context.Context, opt Options) (Summary, error) {
+	if opt.ConnectTimeout <= 0 {
+		opt.ConnectTimeout = 2 * time.Second
+	}
+	if opt.HTTPTimeout <= 0 {
+		opt.HTTPTimeout = 5 * time.Second
+	}
+	if opt.Concurrency <= 0 {
+		opt.Concurrency = 256
+	}
+	if opt.Status == nil {
+		opt.Status = io.Discard
+	}
+
+	hostN := int64(len(opt.Hosts))
+	for _, sp := range opt.Spans {
+		hostN += int64(sp.Count)
+	}
+	summary := Summary{
+		Hosts: hostN,
+		Ports: append([]int(nil), opt.Ports...),
+	}
+	if hostN == 0 || len(opt.Ports) == 0 {
+		summary.FullResults = len(opt.Spans) == 0
+		return summary, nil
+	}
+	if len(opt.Spans) > 0 {
+		return runStream(ctx, opt, summary)
+	}
+
+	jobs := make([]job, 0, len(opt.Hosts)*len(opt.Ports))
+	for _, ip := range opt.Hosts {
+		for _, port := range opt.Ports {
+			jobs = append(jobs, job{ip: ip, port: port})
+		}
+	}
+	if len(jobs) == 0 {
+		return summary, nil
+	}
+
+	results := make([]EndpointResult, len(jobs))
+	var dialed, opened, fingerprinted atomic.Int64
+	var httpN, iisN, candN, confN atomic.Int64
+	rw := opt.Live
+	if rw == nil {
+		rw = style.NewRewriter(opt.Status)
+	}
+	paint := style.For(opt.Status)
+	line := func() string {
+		open := opened.Load()
+		confirmed := confN.Load()
+		return view.Line(paint, view.Snapshot{
+			Hosts:           hostN,
+			Ports:           opt.Ports,
+			Dialed:          dialed.Load(),
+			Total:           int64(len(jobs)),
+			Open:            open,
+			FingerprintDone: fingerprinted.Load(),
+			FingerprintDue:  open,
+			HTTP:            httpN.Load(),
+			IIS:             iisN.Load(),
+			Candidates:      candN.Load(),
+			Confirmed:       confirmed,
+			Affected:        confirmed,
+		})
+	}
+	if rw.Terminal() {
+		rw.Update(line())
+	}
+	stop := progress(ctx, rw, line)
+
+	// Buffered so a connect worker never waits for an HTTP request.
+	ready := make(chan int, len(jobs))
+	var fpWG sync.WaitGroup
+	for i := 0; i < workerCount(opt.Concurrency, len(jobs)); i++ {
+		fpWG.Add(1)
+		go func() {
+			defer fpWG.Done()
+			for idx := range ready {
+				results[idx] = fingerprintOpen(ctx, jobs[idx], opt.ConnectTimeout, opt.HTTPTimeout)
+				tally(results[idx], &httpN, &iisN, &candN, &confN)
+				fingerprinted.Add(1)
+			}
+		}()
+	}
+
+	indexes := make(chan int)
+	var connectWG sync.WaitGroup
+	for i := 0; i < workerCount(opt.Concurrency, len(jobs)); i++ {
+		connectWG.Add(1)
+		go func() {
+			defer connectWG.Done()
+			for idx := range indexes {
+				res := dial(ctx, jobs[idx], opt.ConnectTimeout)
+				dialed.Add(1)
+				if !res.Open {
+					results[idx] = res
+					continue
+				}
+				opened.Add(1)
+				if ctx.Err() != nil {
+					res.Verdict = VerdictCancelled
+					res.Detail = "Scan cancelled before the HTTP fingerprint."
+					results[idx] = res
+					continue
+				}
+				ready <- idx
+			}
+		}()
+	}
+	for i := range jobs {
+		indexes <- i
+	}
+	close(indexes)
+	connectWG.Wait()
+	close(ready)
+	fpWG.Wait()
+	stop()
+	// A terminal keeps this line so the caller can overwrite it with the
+	// finished summary. A pipe gets one line and no ticker.
+	if !rw.Terminal() {
+		rw.Finish(line())
+	}
+
+	summary.Results = results
+	summary.Counts = count(results)
+	summary.Dialed = dialed.Load()
+	summary.Jobs = int64(len(jobs))
+	summary.Fingerprinted = fingerprinted.Load()
+	summary.FullResults = true
+	return summary, ctx.Err()
+}
+
+// runStream walks large prefixes without storing every address or closed port.
+// Exposure candidates are kept so Ctrl+C can list them.
+func runStream(ctx context.Context, opt Options, summary Summary) (Summary, error) {
+	jobN := summary.Hosts * int64(len(opt.Ports))
+	var dialed, opened, fingerprinted atomic.Int64
+	var httpN, iisN, candN, confN atomic.Int64
+	var mu sync.Mutex
+	kept := make([]EndpointResult, 0)
+
+	rw := opt.Live
+	if rw == nil {
+		rw = style.NewRewriter(opt.Status)
+	}
+	paint := style.For(opt.Status)
+	line := func() string {
+		open := opened.Load()
+		confirmed := confN.Load()
+		return view.Line(paint, view.Snapshot{
+			Hosts:           summary.Hosts,
+			Ports:           opt.Ports,
+			Dialed:          dialed.Load(),
+			Total:           jobN,
+			Open:            open,
+			FingerprintDone: fingerprinted.Load(),
+			FingerprintDue:  open,
+			HTTP:            httpN.Load(),
+			IIS:             iisN.Load(),
+			Candidates:      candN.Load(),
+			Confirmed:       confirmed,
+			Affected:        confirmed,
+		})
+	}
+	if rw.Terminal() {
+		rw.Update(line())
+	}
+	stop := progress(ctx, rw, line)
+
+	workers := opt.Concurrency
+	if workers < 1 {
+		workers = 1
+	}
+	buf := workers * 2
+	jobs := make(chan job, buf)
+	ready := make(chan job, buf)
+
+	var fpWG sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		fpWG.Add(1)
+		go func() {
+			defer fpWG.Done()
+			for j := range ready {
+				res := fingerprintOpen(ctx, j, opt.ConnectTimeout, opt.HTTPTimeout)
+				tally(res, &httpN, &iisN, &candN, &confN)
+				if res.Verdict == fingerprint.VerdictCandidate || res.Confirmed || res.ExploitProbe {
+					mu.Lock()
+					kept = append(kept, res)
+					mu.Unlock()
+				}
+				fingerprinted.Add(1)
+			}
+		}()
+	}
+
+	var connectWG sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		connectWG.Add(1)
+		go func() {
+			defer connectWG.Done()
+			for j := range jobs {
+				res := dial(ctx, j, opt.ConnectTimeout)
+				dialed.Add(1)
+				if !res.Open {
+					continue
+				}
+				opened.Add(1)
+				if ctx.Err() != nil {
+					continue
+				}
+				select {
+				case ready <- j:
+				case <-ctx.Done():
+				}
+			}
+		}()
+	}
+
+	produce(ctx, opt, jobs)
+	connectWG.Wait()
+	close(ready)
+	fpWG.Wait()
+	stop()
+	if !rw.Terminal() {
+		rw.Finish(line())
+	}
+
+	summary.Results = kept
+	summary.Counts = Counts{
+		Open:       opened.Load(),
+		HTTP:       httpN.Load(),
+		IIS:        iisN.Load(),
+		Candidates: candN.Load(),
+		Confirmed:  confN.Load(),
+	}
+	summary.Dialed = dialed.Load()
+	summary.Jobs = jobN
+	summary.Fingerprinted = fingerprinted.Load()
+	summary.FullResults = false
+	return summary, ctx.Err()
+}
+
+func produce(ctx context.Context, opt Options, out chan<- job) {
+	defer close(out)
+	sendHost := func(ip netip.Addr) bool {
+		for _, port := range opt.Ports {
+			select {
+			case <-ctx.Done():
+				return false
+			case out <- job{ip: ip, port: port}:
+			}
+		}
+		return true
+	}
+	for _, sp := range opt.Spans {
+		stopped := false
+		sp.Each(func(ip netip.Addr) bool {
+			if !sendHost(ip) {
+				stopped = true
+				return false
+			}
+			return true
+		})
+		if stopped {
+			return
+		}
+	}
+	for _, ip := range opt.Hosts {
+		if !sendHost(ip) {
+			return
+		}
+	}
+}
+
+func dial(ctx context.Context, j job, timeout time.Duration) EndpointResult {
+	res := baseResult(j)
+	if ctx.Err() != nil {
+		res.Verdict = VerdictCancelled
+		res.Detail = "Scan cancelled before the TCP connect."
+		return res
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(j.ip.String(), strconv.Itoa(j.port)))
+	if err != nil {
+		if ctx.Err() == context.Canceled {
+			res.Verdict = VerdictCancelled
+			res.Detail = "Scan cancelled during the TCP connect."
+			return res
+		}
+		res.Verdict = VerdictClosed
+		res.Detail = "TCP connect failed (closed or filtered)."
+		return res
+	}
+	_ = conn.Close()
+	res.Open = true
+	res.Verdict = VerdictNoHTTP
+	res.Detail = "TCP port is open. HTTP fingerprint has not run yet."
+	return res
+}
+
+func fingerprintOpen(ctx context.Context, j job, connectTimeout, httpTimeout time.Duration) EndpointResult {
+	res := baseResult(j)
+	res.Open = true
+	if ctx.Err() != nil {
+		res.Verdict = VerdictCancelled
+		res.Detail = "Scan cancelled before the HTTP fingerprint."
+		return res
+	}
+	got, err := fetch(ctx, j.ip, j.port, connectTimeout, httpTimeout)
+	if err != nil {
+		if ctx.Err() != nil {
+			res.Verdict = VerdictCancelled
+			res.Detail = "Scan cancelled during the HTTP fingerprint."
+			return res
+		}
+		res.Verdict = VerdictNoHTTP
+		res.Detail = "Port is open but did not return an HTTP or HTTPS response."
+		return res
+	}
+
+	assessed := fingerprint.Assess(got.Header)
+	res.Scheme = got.Scheme
+	res.Status = got.Status
+	res.Server = assessed.Server
+	res.Stack = assessed.Label()
+	res.IIS = assessed.IIS
+	res.ASPNETFramework = assessed.ASPNETFramework
+	res.ASPNETCore = assessed.ASPNETCore
+	res.Markers = assessed.Markers
+	res.Verdict = assessed.Verdict
+	res.Detail = assessed.Detail
+	return res
+}
+
+func baseResult(j job) EndpointResult {
+	return EndpointResult{
+		IP:           j.ip.String(),
+		Port:         j.port,
+		Confirmed:    false,
+		ExploitProbe: false,
+	}
+}
+
+func count(results []EndpointResult) Counts {
+	var c Counts
+	for _, res := range results {
+		if res.Confirmed || res.ExploitProbe {
+			// Defensive: the report must not present an accidental confirm flag
+			// as a successful check. Callers still see the raw result.
+			c.Confirmed++
+		}
+		if res.Open {
+			c.Open++
+		}
+		if res.Scheme != "" {
+			c.HTTP++
+		}
+		if res.IIS {
+			c.IIS++
+		}
+		if res.Verdict == fingerprint.VerdictCandidate {
+			c.Candidates++
+		}
+	}
+	return c
+}
+
+func workerCount(concurrency, jobs int) int {
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	if jobs < 1 {
+		return 1
+	}
+	if concurrency > jobs {
+		return jobs
+	}
+	return concurrency
+}
+
+func tally(res EndpointResult, httpN, iisN, candN, confN *atomic.Int64) {
+	if res.Scheme != "" {
+		httpN.Add(1)
+	}
+	if res.IIS {
+		iisN.Add(1)
+	}
+	if res.Verdict == fingerprint.VerdictCandidate {
+		candN.Add(1)
+	}
+	if res.Confirmed || res.ExploitProbe {
+		confN.Add(1)
+	}
+}
+
+func progress(ctx context.Context, rw *style.Rewriter, line func() string) func() {
+	if rw == nil || !rw.Terminal() {
+		return func() {}
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				rw.Update(line())
+			}
+		}
+	}()
+	return func() {
+		close(stop)
+		wg.Wait()
+	}
+}

@@ -1,0 +1,253 @@
+// Package report prints a scan summary as text or JSON.
+package report
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"nemesscan/internal/fingerprint"
+	"nemesscan/internal/scan"
+	"nemesscan/internal/style"
+	"nemesscan/internal/view"
+)
+
+const (
+	name = "nemesscan/1.0"
+	cve  = "CVE-2026-142748"
+	// screenListLimit is the largest affected list that stays only on screen.
+	// A longer list is also written to a file.
+	screenListLimit = 10
+)
+
+type document struct {
+	Scanner      string                `json:"scanner"`
+	CVE          string                `json:"cve"`
+	ExploitProbe bool                  `json:"exploit_probe"`
+	Hosts        int64                 `json:"hosts"`
+	FullResults  bool                  `json:"full_results"`
+	Ports        []int                 `json:"ports"`
+	Counts       scan.Counts           `json:"counts"`
+	Affected     []string              `json:"affected"`
+	AffectedFile string                `json:"affected_file,omitempty"`
+	DetectedFile string                `json:"detected_file,omitempty"`
+	Results      []scan.EndpointResult `json:"results"`
+}
+
+// WriteText writes counts, progress, and confirmed hosts on one line.
+// When affectedFile is set, the individual addresses stay in that file.
+// Color is used only when w is a terminal.
+func WriteText(w io.Writer, summary scan.Summary, affectedFile string) {
+	fmt.Fprintln(w, StatusLine(w, summary, affectedFile))
+}
+
+// StatusLine is the single status line for w, colored when w is a terminal.
+func StatusLine(w io.Writer, summary scan.Summary, affectedFile string) string {
+	return renderLine(style.For(w), summary, affectedFile)
+}
+
+// CancelLine is the status line after Ctrl+C.
+// It keeps the counts and lists exposure candidates found before the stop.
+// detectedFile is set when that list was written to disk instead of the line.
+func CancelLine(w io.Writer, summary scan.Summary, detectedFile string) string {
+	snap := snapshot(summary, "")
+	snap.Cancelled = true
+	snap.ConfirmedAddrs = nil
+	snap.AffectedFile = ""
+	if detectedFile != "" {
+		snap.DetectedFile = detectedFile
+	} else {
+		snap.DetectedAddrs = detectedHosts(summary)
+	}
+	return view.Line(style.For(w), snap)
+}
+
+func render(w io.Writer, p style.Painter, summary scan.Summary, affectedFile string) {
+	fmt.Fprintln(w, renderLine(p, summary, affectedFile))
+}
+
+func renderLine(p style.Painter, summary scan.Summary, affectedFile string) string {
+	return view.Line(p, snapshot(summary, affectedFile))
+}
+
+func snapshot(summary scan.Summary, affectedFile string) view.Snapshot {
+	hosts := confirmedHosts(summary)
+	addrs := hosts
+	if affectedFile != "" {
+		addrs = nil
+	}
+	total := summary.Jobs
+	dialed := summary.Dialed
+	done := summary.Fingerprinted
+	if total == 0 {
+		total = int64(len(summary.Results))
+		dialed = total
+		done = summary.Counts.Open
+	}
+	return view.Snapshot{
+		Hosts:           summary.Hosts,
+		Ports:           summary.Ports,
+		Dialed:          dialed,
+		Total:           total,
+		Open:            summary.Counts.Open,
+		FingerprintDone: done,
+		FingerprintDue:  summary.Counts.Open,
+		HTTP:            summary.Counts.HTTP,
+		IIS:             summary.Counts.IIS,
+		Candidates:      summary.Counts.Candidates,
+		Confirmed:       summary.Counts.Confirmed,
+		Affected:        int64(len(hosts)),
+		ConfirmedAddrs:  addrs,
+		AffectedFile:    affectedFile,
+	}
+}
+
+// affectedLines lists only endpoints whose finding is confirmed.
+func affectedLines(summary scan.Summary) []string {
+	hosts := confirmedHosts(summary)
+	lines := make([]string, len(hosts))
+	for i, addr := range hosts {
+		lines[i] = addr + "  confirmed"
+	}
+	return lines
+}
+
+func confirmedHosts(summary scan.Summary) []string {
+	return hostsWhere(summary, func(res scan.EndpointResult) bool {
+		return res.Confirmed
+	})
+}
+
+func detectedHosts(summary scan.Summary) []string {
+	return hostsWhere(summary, func(res scan.EndpointResult) bool {
+		return res.Verdict == fingerprint.VerdictCandidate
+	})
+}
+
+func hostsWhere(summary scan.Summary, keep func(scan.EndpointResult) bool) []string {
+	hosts := make([]string, 0)
+	for _, res := range summary.Results {
+		if !keep(res) {
+			continue
+		}
+		hosts = append(hosts, net.JoinHostPort(res.IP, strconv.Itoa(res.Port)))
+	}
+	return hosts
+}
+
+// WriteAffectedFile saves the affected IP:port list when it is longer than 10.
+// The returned path is absolute. An empty path means the list was left on screen only.
+func WriteAffectedFile(dir string, summary scan.Summary) (string, error) {
+	lines := affectedLines(summary)
+	if len(lines) <= screenListLimit {
+		return "", nil
+	}
+	if dir == "" {
+		dir = "."
+	}
+	name := fmt.Sprintf("nemesscan-affected-%s-%d.txt", time.Now().Format("20060102-150405"), os.Getpid())
+	path := filepath.Join(dir, name)
+	f, err := os.Create(path)
+	if err != nil {
+		return "", fmt.Errorf("create affected list: %w", err)
+	}
+	fail := func(err error) (string, error) {
+		f.Close()
+		return "", fmt.Errorf("write affected list: %w", err)
+	}
+	if _, err := fmt.Fprintln(f, "# CVE-2026-142748 confirmed findings"); err != nil {
+		return fail(err)
+	}
+	for _, line := range lines {
+		if _, err := fmt.Fprintln(f, line); err != nil {
+			return fail(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("write affected list: %w", err)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path, nil
+	}
+	return abs, nil
+}
+
+// WriteDetectedFile saves exposure candidates when Ctrl+C leaves more than 10.
+// Fewer than or equal to 10 stay on the status line. The path is absolute.
+// An empty path means the list was left on screen only.
+func WriteDetectedFile(dir string, summary scan.Summary) (string, error) {
+	lines := make([]string, 0)
+	for _, addr := range detectedHosts(summary) {
+		lines = append(lines, addr+"  exposure_candidate")
+	}
+	if len(lines) <= screenListLimit {
+		return "", nil
+	}
+	return writeListFile(dir, "nemesscan-detected", "# CVE-2026-142748 exposure candidates", "# Found before the scan was cancelled. These are not confirmed findings.", lines)
+}
+
+func writeListFile(dir, prefix, title, note string, lines []string) (string, error) {
+	if dir == "" {
+		dir = "."
+	}
+	name := fmt.Sprintf("%s-%s-%d.txt", prefix, time.Now().Format("20060102-150405"), os.Getpid())
+	path := filepath.Join(dir, name)
+	f, err := os.Create(path)
+	if err != nil {
+		return "", fmt.Errorf("create list: %w", err)
+	}
+	fail := func(err error) (string, error) {
+		f.Close()
+		return "", fmt.Errorf("write list: %w", err)
+	}
+	if _, err := fmt.Fprintln(f, title); err != nil {
+		return fail(err)
+	}
+	if note != "" {
+		if _, err := fmt.Fprintln(f, note); err != nil {
+			return fail(err)
+		}
+	}
+	for _, line := range lines {
+		if _, err := fmt.Fprintln(f, line); err != nil {
+			return fail(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("write list: %w", err)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path, nil
+	}
+	return abs, nil
+}
+
+// WriteJSON writes the machine-readable report.
+// exploit_probe is always false.
+func WriteJSON(w io.Writer, summary scan.Summary, affectedFile, detectedFile string) error {
+	lines := affectedLines(summary)
+	doc := document{
+		Scanner:      name,
+		CVE:          cve,
+		ExploitProbe: false,
+		Hosts:        summary.Hosts,
+		Ports:        summary.Ports,
+		Counts:       summary.Counts,
+		Affected:     lines,
+		AffectedFile: affectedFile,
+		DetectedFile: detectedFile,
+		FullResults:  summary.FullResults,
+		Results:      summary.Results,
+	}
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	return enc.Encode(doc)
+}

@@ -1,0 +1,293 @@
+package report
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"nemesscan/internal/fingerprint"
+	"nemesscan/internal/scan"
+	"nemesscan/internal/style"
+	"nemesscan/internal/view"
+)
+
+func TestTextAndJSONDoNotConfirmTheFinding(t *testing.T) {
+	summary := scan.Summary{
+		Hosts: 1,
+		Ports: []int{80, 443},
+		Results: []scan.EndpointResult{
+			{
+				IP: "192.0.2.10", Port: 80, Open: false,
+				Verdict: scan.VerdictClosed, Detail: "TCP connect failed (closed or filtered).",
+			},
+			{
+				IP: "192.0.2.10", Port: 443, Open: true, Scheme: "https", Status: 200,
+				Server: "Microsoft-IIS/10.0",
+				Stack:  "Microsoft IIS/10.0 + ASP.NET Framework 4.0.30319",
+				IIS:    true, ASPNETFramework: true,
+				Markers: []string{"Server=Microsoft-IIS/10.0", "X-AspNet-Version=4.0.30319"},
+				Verdict: fingerprint.VerdictCandidate,
+				Detail:  "not confirmed",
+			},
+		},
+		Counts: scan.Counts{Open: 1, HTTP: 1, IIS: 1, Candidates: 1, Confirmed: 0},
+	}
+
+	var text bytes.Buffer
+	WriteText(&text, summary, "")
+	got := text.String()
+	for _, want := range []string{"nemesscan", "CVE-2026-142748", "hosts", "80,443", "candidates", "confirmed", "affected", "connect ", "fingerprint "} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("text report missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Count(got, "\n") != 1 || strings.Contains(got, "\r") {
+		t.Fatalf("text report should be one line: %q", got)
+	}
+	for _, noise := range []string{"closed", "Microsoft IIS", "possible, not confirmed", "192.0.2.10", "affected file", "VULNERABLE", "\x1b["} {
+		if strings.Contains(got, noise) {
+			t.Fatalf("text report contains %q:\n%s", noise, got)
+		}
+	}
+
+	confirmed := summary
+	confirmed.Results = append([]scan.EndpointResult(nil), summary.Results...)
+	confirmed.Results[1].Confirmed = true
+	confirmed.Counts.Confirmed = 1
+	var one bytes.Buffer
+	WriteText(&one, confirmed, "")
+	if strings.Count(one.String(), "\n") != 1 {
+		t.Fatalf("confirmed report should be one line: %q", one.String())
+	}
+	if !strings.Contains(one.String(), "192.0.2.10:443") || !strings.Contains(one.String(), "confirmed") {
+		t.Fatalf("confirmed host missing:\n%s", one.String())
+	}
+	if strings.Contains(one.String(), "closed") || strings.Contains(one.String(), confirmed.Results[1].Detail) {
+		t.Fatalf("confirmed report is noisy:\n%s", one.String())
+	}
+
+	var raw bytes.Buffer
+	if err := WriteJSON(&raw, summary, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		ExploitProbe bool   `json:"exploit_probe"`
+		CVE          string `json:"cve"`
+		Counts       struct {
+			Confirmed int `json:"confirmed"`
+		} `json:"counts"`
+		Affected []string `json:"affected"`
+		Results  []struct {
+			Confirmed    bool   `json:"confirmed"`
+			ExploitProbe bool   `json:"exploit_probe"`
+			Verdict      string `json:"verdict"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(raw.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.ExploitProbe || doc.CVE != cve || doc.Counts.Confirmed != 0 {
+		t.Fatalf("document: %+v", doc)
+	}
+	if len(doc.Results) != 2 || doc.Results[1].Confirmed || doc.Results[1].ExploitProbe || doc.Results[1].Verdict != fingerprint.VerdictCandidate {
+		t.Fatalf("results: %+v", doc.Results)
+	}
+	if len(doc.Affected) != 0 {
+		t.Fatalf("unconfirmed host listed as affected: %+v", doc.Affected)
+	}
+}
+
+func TestAffectedFileWhenListExceedsTen(t *testing.T) {
+	unconfirmed := scan.Summary{Results: make([]scan.EndpointResult, 0, 11)}
+	summary := scan.Summary{Results: make([]scan.EndpointResult, 0, 11)}
+	for i := 0; i < 11; i++ {
+		base := scan.EndpointResult{
+			IP:      "192.0.2." + itoa(i+1),
+			Port:    80,
+			Open:    true,
+			Verdict: fingerprint.VerdictCandidate,
+		}
+		unconfirmed.Results = append(unconfirmed.Results, base)
+		base.Confirmed = true
+		summary.Results = append(summary.Results, base)
+	}
+	dir := t.TempDir()
+	skipped, err := WriteAffectedFile(dir, unconfirmed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if skipped != "" {
+		t.Fatalf("unconfirmed hosts were written to %s", skipped)
+	}
+	path, err := WriteAffectedFile(dir, summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path == "" || !filepath.IsAbs(path) {
+		t.Fatalf("path: %q", path)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	if !strings.Contains(text, "confirmed findings") {
+		t.Fatalf("file header missing:\n%s", text)
+	}
+	for i := 1; i <= 11; i++ {
+		line := "192.0.2." + itoa(i) + ":80  confirmed"
+		if !strings.Contains(text, line) {
+			t.Fatalf("file missing %s\n%s", line, text)
+		}
+	}
+
+	var screen bytes.Buffer
+	WriteText(&screen, summary, path)
+	got := screen.String()
+	if strings.Count(got, "\n") != 1 || !strings.Contains(got, "file") || !strings.Contains(got, path) {
+		t.Fatalf("screen report:\n%s", got)
+	}
+	if strings.Contains(got, "192.0.2.11:80") {
+		t.Fatalf("long confirmed list was printed on screen:\n%s", got)
+	}
+
+	short := summary
+	short.Results = summary.Results[:10]
+	empty, err := WriteAffectedFile(dir, short)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty != "" {
+		t.Fatalf("10 affected hosts should not create a file, got %s", empty)
+	}
+}
+
+func TestSeverityColors(t *testing.T) {
+	summary := scan.Summary{
+		Hosts: 1,
+		Ports: []int{443},
+		Counts: scan.Counts{
+			Open: 1, HTTP: 1, IIS: 1, Candidates: 1, Confirmed: 0,
+		},
+	}
+	var clear bytes.Buffer
+	render(&clear, style.On(), summary, "")
+	if !strings.Contains(clear.String(), "\x1b[92m0\x1b[0m") {
+		t.Fatalf("a zero confirmed count should be green:\n%s", clear.String())
+	}
+	if !strings.Contains(clear.String(), "\x1b[93m1\x1b[0m") {
+		t.Fatalf("an exposure candidate should be yellow:\n%s", clear.String())
+	}
+	if strings.Contains(clear.String(), "\x1b[1;91m") {
+		t.Fatalf("nothing confirmed should be red:\n%s", clear.String())
+	}
+
+	summary.Counts.Confirmed = 1
+	summary.Results = []scan.EndpointResult{{
+		IP: "192.0.2.10", Port: 443, Confirmed: true,
+	}}
+	var hit bytes.Buffer
+	render(&hit, style.On(), summary, "")
+	if !strings.Contains(hit.String(), "\x1b[1;91m192.0.2.10:443\x1b[0m") || !strings.Contains(hit.String(), "\x1b[1;91mconfirmed\x1b[0m") {
+		t.Fatalf("confirmed host should be red:\n%s", hit.String())
+	}
+}
+
+func TestCancelListsDetections(t *testing.T) {
+	summary := scan.Summary{
+		Hosts: 3,
+		Ports: []int{80},
+		Results: []scan.EndpointResult{
+			{IP: "192.0.2.1", Port: 80, IIS: true, ASPNETFramework: true, Verdict: fingerprint.VerdictCandidate},
+			{IP: "192.0.2.2", Port: 80, IIS: true, Verdict: fingerprint.VerdictIISOnly},
+			{IP: "192.0.2.3", Port: 80, Open: false, Verdict: scan.VerdictClosed},
+		},
+		Counts: scan.Counts{Open: 2, HTTP: 2, IIS: 2, Candidates: 1},
+	}
+	var screen bytes.Buffer
+	fmtLine := CancelLine(&screen, summary, "")
+	if strings.Count(fmtLine, "\n") != 0 || strings.Contains(fmtLine, "\r") {
+		t.Fatalf("cancel line should be one line: %q", fmtLine)
+	}
+	if !strings.Contains(fmtLine, "cancelled") || !strings.Contains(fmtLine, "192.0.2.1:80") || !strings.Contains(fmtLine, "exposure_candidate") {
+		t.Fatalf("detection missing:\n%s", fmtLine)
+	}
+	if strings.Contains(fmtLine, "192.0.2.2:80") || strings.Contains(fmtLine, "192.0.2.3:80") {
+		t.Fatalf("non-candidates were listed:\n%s", fmtLine)
+	}
+	if strings.Contains(fmtLine, "\x1b[") {
+		t.Fatalf("plain writer was colored:\n%s", fmtLine)
+	}
+
+	var colored bytes.Buffer
+	render(&colored, style.On(), summary, "")
+	// The normal report still does not list an unconfirmed candidate.
+	if strings.Contains(colored.String(), "192.0.2.1:80") {
+		t.Fatalf("normal report listed an unconfirmed host:\n%s", colored.String())
+	}
+	snap := snapshot(summary, "")
+	snap.Cancelled = true
+	snap.ConfirmedAddrs = nil
+	snap.DetectedAddrs = detectedHosts(summary)
+	gotColor := view.Line(style.On(), snap)
+	if !strings.Contains(gotColor, "\x1b[93m192.0.2.1:80\x1b[0m") || strings.Contains(gotColor, "\x1b[1;91m") {
+		t.Fatalf("candidate should be yellow and not confirmed-red:\n%s", gotColor)
+	}
+
+	many := scan.Summary{Results: make([]scan.EndpointResult, 0, 11)}
+	for i := 0; i < 11; i++ {
+		many.Results = append(many.Results, scan.EndpointResult{
+			IP: "192.0.2." + itoa(i+1), Port: 80, Verdict: fingerprint.VerdictCandidate,
+		})
+	}
+	dir := t.TempDir()
+	path, err := WriteDetectedFile(dir, summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != "" {
+		t.Fatalf("one candidate created %s", path)
+	}
+	path, err = WriteDetectedFile(dir, many)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path == "" || !filepath.IsAbs(path) {
+		t.Fatalf("path: %q", path)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	if !strings.Contains(text, "exposure candidates") || !strings.Contains(text, "not confirmed") {
+		t.Fatalf("file header:\n%s", text)
+	}
+	if !strings.Contains(text, "192.0.2.11:80  exposure_candidate") {
+		t.Fatalf("file missing candidate:\n%s", text)
+	}
+	if strings.Contains(text, "# CVE-2026-142748 confirmed findings") {
+		t.Fatalf("detection file was marked confirmed:\n%s", text)
+	}
+	got := CancelLine(&bytes.Buffer{}, many, path)
+	if strings.Count(got, "\n") != 0 || !strings.Contains(got, path) || strings.Contains(got, "192.0.2.11:80") {
+		t.Fatalf("long detection list:\n%s", got)
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [8]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}
