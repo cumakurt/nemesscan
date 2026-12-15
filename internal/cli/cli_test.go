@@ -82,9 +82,9 @@ func TestParseRejectsBadInput(t *testing.T) {
 	if !errors.Is(err, ErrUsage) {
 		t.Fatalf("missing targets: %v", err)
 	}
-	_, err = Parse([]string{"--target", "not-an-ip"}, io.Discard)
+	_, err = Parse([]string{"--target", "bad host"}, io.Discard)
 	if !errors.Is(err, ErrUsage) {
-		t.Fatalf("hostname: %v", err)
+		t.Fatalf("invalid target: %v", err)
 	}
 	_, err = Parse([]string{"--target", "192.0.2.10", "--port", "1-400"}, io.Discard)
 	if !errors.Is(err, ErrUsage) {
@@ -219,5 +219,69 @@ func TestFreshFlag(t *testing.T) {
 	cfg, err = Parse([]string{"--target", "192.0.2.10", "--fresh"}, io.Discard)
 	if err != nil || !cfg.Fresh {
 		t.Fatalf("--fresh was not applied: %+v %v", cfg, err)
+	}
+}
+
+func TestParseURLAndHostnameTargets(t *testing.T) {
+	// localhost resolves deterministically without the network.
+	cfg, err := Parse([]string{"--target", "http://localhost"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Options.Hosts) == 0 {
+		t.Fatal("localhost resolved to no addresses")
+	}
+	for _, ip := range cfg.Options.Hosts {
+		hs, ok := cfg.Options.HostSettings[ip]
+		if !ok || hs.Name != "localhost" || joinPorts(hs.Ports) != "80" {
+			t.Fatalf("http URL settings for %s: %+v", ip, hs)
+		}
+	}
+
+	cfg, err = Parse([]string{"--target", "https://localhost"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ip := range cfg.Options.Hosts {
+		hs, ok := cfg.Options.HostSettings[ip]
+		if !ok || hs.Name != "localhost" || joinPorts(hs.Ports) != "443" {
+			t.Fatalf("https URL settings for %s: %+v", ip, hs)
+		}
+	}
+
+	cfg, err = Parse([]string{"--target", "https://localhost:8443/web"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ip := range cfg.Options.Hosts {
+		hs := cfg.Options.HostSettings[ip]
+		if joinPorts(hs.Ports) != "8443" || hs.Name != "localhost" {
+			t.Fatalf("explicit URL port: %+v", hs)
+		}
+	}
+
+	cfg, err = Parse([]string{"--target", "localhost"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ip := range cfg.Options.Hosts {
+		hs, ok := cfg.Options.HostSettings[ip]
+		if !ok || hs.Name != "localhost" || joinPorts(hs.Ports) != "80,443,8080" {
+			t.Fatalf("plain hostname settings for %s: %+v", ip, hs)
+		}
+	}
+}
+
+func TestParseRejectsBadURLTargets(t *testing.T) {
+	for _, target := range []string{
+		"ftp://example.com",
+		"http://",
+		"http://user:pass@example.com",
+		"http://example.com:99999",
+		"example.com:abc",
+	} {
+		if _, err := Parse([]string{"--target", target}, io.Discard); !errors.Is(err, ErrUsage) {
+			t.Fatalf("%q should be a usage error, got %v", target, err)
+		}
 	}
 }

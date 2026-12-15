@@ -75,10 +75,13 @@ const (
 var winsxsText string
 
 // Site is one HTTP endpoint to attack, with the scheme the fingerprint used.
+// Name is the hostname to send in the Host header and TLS SNI when the target
+// was given as a hostname or URL; empty means Host is the dialed IP.
 type Site struct {
 	Scheme string
 	Host   string
 	Port   int
+	Name   string
 }
 
 // Config is the target-specific part of a run. Zero values fall back to the
@@ -324,9 +327,13 @@ func request(ctx context.Context, site Site, path string, headers [][2]string, t
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return 0, nil, err
 	}
+	tlsName := site.Host
+	if site.Name != "" {
+		tlsName = site.Name
+	}
 	if site.Scheme == "https" {
 		tlsConn := tls.Client(conn, &tls.Config{
-			ServerName: site.Host,
+			ServerName: tlsName,
 			// The fingerprint already accepted this certificate; targets are
 			// raw IP addresses, so there is no matching name to check.
 			InsecureSkipVerify: true, //nolint:gosec // IP target, fingerprint only
@@ -338,9 +345,17 @@ func request(ctx context.Context, site Site, path string, headers [][2]string, t
 		conn = tlsConn
 	}
 
+	hostHeader := addr
+	if site.Name != "" {
+		if site.Scheme == "http" && site.Port == 80 || site.Scheme == "https" && site.Port == 443 {
+			hostHeader = site.Name
+		} else {
+			hostHeader = net.JoinHostPort(site.Name, strconv.Itoa(site.Port))
+		}
+	}
 	var req strings.Builder
 	req.WriteString("GET " + path + " HTTP/1.1\r\n")
-	req.WriteString("Host: " + addr + "\r\n")
+	req.WriteString("Host: " + hostHeader + "\r\n")
 	req.WriteString("User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\n")
 	req.WriteString("Accept: */*\r\n")
 	req.WriteString("Accept-Encoding: identity\r\n")

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -95,6 +96,21 @@ func Signature(opt Options) string {
 		write("%d,", port)
 	}
 	write("\nassume=%t\npoc=%t\ncmd=%q\n", opt.AssumeConfirmed, opt.Poc, strings.TrimSpace(opt.PocCommand))
+	if len(opt.HostSettings) > 0 {
+		overrides := make([]netip.Addr, 0, len(opt.HostSettings))
+		for addr := range opt.HostSettings {
+			overrides = append(overrides, addr)
+		}
+		slices.SortFunc(overrides, func(a, b netip.Addr) int { return a.Compare(b) })
+		for _, addr := range overrides {
+			hs := opt.HostSettings[addr]
+			write("override=%s|name=%s|ports=", addr.String(), hs.Name)
+			for _, port := range hs.Ports {
+				write("%d,", port)
+			}
+			write("\n")
+		}
+	}
 	cfg := opt.PocConfig
 	write("base=%q\ndots=%d\nmax=%d\n", cfg.BasePath, cfg.Dots, cfg.MaxSegment)
 	for _, candidate := range cfg.Candidates {

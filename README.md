@@ -161,6 +161,9 @@ Run it from this directory as `./nemesscan`, or add the directory to `PATH`.
 ```sh
 ./nemesscan --target 192.0.2.10
 ./nemesscan --target 192.0.2.0/24
+./nemesscan --target www.example.com
+./nemesscan --target http://www.example.com
+./nemesscan --target https://www.example.com
 ./nemesscan -f targets.txt --port 80,443,8080
 ./nemesscan --target 192.0.2.10 --port 8080-8082 --json
 ./nemesscan --target 192.0.2.10 --poc enable
@@ -168,7 +171,14 @@ Run it from this directory as `./nemesscan`, or add the directory to `PATH`.
 ./nemesscan --target 192.0.2.0/24 --fresh
 ```
 
-A target is an IP address, a CIDR prefix, or a file of those. A file has one target per line. Blank lines and lines starting with `#` are ignored. Hostnames are rejected.
+A target is an IP address, a CIDR prefix, a hostname, or an `http://` / `https://` URL. A file has one target per line. Blank lines and lines starting with `#` are ignored.
+
+- **IP address or CIDR prefix**: scans the default ports (or `--port`).
+- **Hostname** such as `www.example.com`: resolved with DNS, every returned address is scanned on the default ports (or `--port`). The hostname is sent in the `Host` header and TLS SNI.
+- **`http://host` or `https://host` URL**: resolved with DNS and scans only that port — `80` for `http://`, `443` for `https://`, or the explicit port in the URL (`https://host:8443`). `--port` does not add ports to that target. The path and query are ignored. The hostname is sent in the `Host` header and TLS SNI.
+- **`host:port`** without a scheme: scans only that port on the resolved address.
+
+A hostname that does not resolve is an error.
 
 IPv4 prefixes are walked instead of stored. Every address in a prefix is scanned, including the network and broadcast addresses. `0.0.0.0/0` is rejected because it is the entire IPv4 address space. An IPv6 prefix is expanded in memory and is limited to 65536 addresses.
 
@@ -194,9 +204,9 @@ The state file can contain target addresses, account names, and command output, 
 
 | Option | Meaning |
 | --- | --- |
-| `--target`, `-t` | IP address or CIDR prefix. Repeatable. |
+| `--target`, `-t` | IP address, CIDR prefix, hostname, or http(s) URL. Repeatable. |
 | `--file`, `-f` | Target file. |
-| `--port` | Ports or ranges. Default `80,443,8080`. Replaces that list. At most 128 ports. |
+| `--port` | Ports or ranges for IP, CIDR, and plain hostname targets. Default `80,443,8080`. Replaces that list. At most 128 ports. A URL or `host:port` target keeps its own port. |
 | `--connect-timeout` | TCP connect timeout. Default `2s` (100ms–30s). |
 | `--timeout` | HTTP request timeout for the fingerprint and the PoC requests. Default `5s` (100ms–60s). |
 | `--concurrency` | Workers for the connect pool and for the fingerprint pool. Default 256, maximum 512. |
@@ -213,7 +223,7 @@ The state file can contain target addresses, account names, and command output, 
 | `--max-segment` | http.sys `UrlSegmentMaxLength`. Default 260; raise it only if the target changed that registry value. |
 | `--read-retries` | Read-back attempts per landing page. Default 3 (1–10). |
 
-Ports 443 and 8443 try HTTPS first. Other ports try HTTP, then HTTPS. Redirects are not followed. By default only `GET /` is sent; `--poc enable` adds the two verification requests described below. Connections are direct. TLS certificate checks are disabled because targets are raw IP addresses.
+Ports 443 and 8443 try HTTPS first. Other ports try HTTP, then HTTPS. Redirects are not followed. By default only `GET /` is sent; `--poc enable` adds the two verification requests described below. Connections are direct. TLS certificate checks are disabled because targets are often IP addresses or self-signed servers; for hostname targets the name is still sent for SNI and the `Host` header.
 
 ### PoC check and command execution
 

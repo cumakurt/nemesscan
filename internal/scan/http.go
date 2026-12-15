@@ -30,7 +30,7 @@ type page struct {
 // HTTP first, then HTTPS, so a web service on a non-default TLS port is
 // still recognized. Certificate verification is disabled because targets
 // are raw IP addresses; the request is only a public GET /.
-func fetch(ctx context.Context, ip netip.Addr, port int, connectTimeout, httpTimeout time.Duration) (page, error) {
+func fetch(ctx context.Context, ip netip.Addr, port int, serverName string, connectTimeout, httpTimeout time.Duration) (page, error) {
 	schemes := []string{"http", "https"}
 	if port == 443 || port == 8443 {
 		schemes = []string{"https", "http"}
@@ -41,7 +41,7 @@ func fetch(ctx context.Context, ip netip.Addr, port int, connectTimeout, httpTim
 		if err := ctx.Err(); err != nil {
 			return page{}, err
 		}
-		got, err := fetchScheme(ctx, scheme, ip, port, connectTimeout, httpTimeout)
+		got, err := fetchScheme(ctx, scheme, ip, port, serverName, connectTimeout, httpTimeout)
 		if err == nil {
 			return got, nil
 		}
@@ -53,7 +53,7 @@ func fetch(ctx context.Context, ip netip.Addr, port int, connectTimeout, httpTim
 	return page{}, errors.Join(errs...)
 }
 
-func fetchScheme(ctx context.Context, scheme string, ip netip.Addr, port int, connectTimeout, httpTimeout time.Duration) (page, error) {
+func fetchScheme(ctx context.Context, scheme string, ip netip.Addr, port int, serverName string, connectTimeout, httpTimeout time.Duration) (page, error) {
 	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
 	defer cancel()
 
@@ -72,6 +72,7 @@ func fetchScheme(ctx context.Context, scheme string, ip netip.Addr, port int, co
 		MaxResponseHeaderBytes: 64 << 10,
 		// IP scans do not have a name that matches the certificate.
 		TLSClientConfig: &tls.Config{
+			ServerName:         serverName,
 			MinVersion:         tls.VersionTLS10,
 			InsecureSkipVerify: true, //nolint:gosec // fingerprint by IP, GET / only
 		},
@@ -90,6 +91,10 @@ func fetchScheme(ctx context.Context, scheme string, ip netip.Addr, port int, co
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return page{}, err
+	}
+	if serverName != "" {
+		// A hostname target is a virtual host: send its name, not the dialed IP.
+		req.Host = hostHeaderFor(serverName, port, scheme)
 	}
 	req.Header.Set("User-Agent", "nemesscan/1.0")
 	req.Header.Set("Accept", "*/*")
@@ -119,4 +124,13 @@ func httpOnTLS(status int, body []byte) bool {
 	text := strings.ToLower(string(body))
 	return strings.Contains(text, "client sent an http request to an https server") ||
 		strings.Contains(text, "plain http request was sent to https")
+}
+
+// hostHeaderFor builds the Host header value for a hostname target. The port
+// is omitted when it is the default for the scheme.
+func hostHeaderFor(name string, port int, scheme string) string {
+	if scheme == "http" && port == 80 || scheme == "https" && port == 443 {
+		return name
+	}
+	return net.JoinHostPort(name, strconv.Itoa(port))
 }

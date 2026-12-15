@@ -1,6 +1,8 @@
 package targets
 
 import (
+	"context"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -33,14 +35,18 @@ func TestLoadAddressPrefixAndFile(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsNamesAndHugePrefixes(t *testing.T) {
-	if _, err := Load([]string{"example.com"}, ""); err == nil {
-		t.Fatal("expected a hostname to be rejected")
+func TestLoadAcceptsNamesAndRejectsHugePrefixes(t *testing.T) {
+	got, err := Load([]string{"example.com"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Names) != 1 || got.Names[0].Host != "example.com" || len(got.Names[0].Ports) != 0 {
+		t.Fatalf("names: %+v", got.Names)
 	}
 	if _, err := Load([]string{"2001:db8::/64"}, ""); err == nil {
 		t.Fatal("expected a huge IPv6 prefix to be rejected")
 	}
-	got, err := Load([]string{"5.144.192.0/18", "2.84.0.0/14"}, "")
+	got, err = Load([]string{"5.144.192.0/18", "2.84.0.0/14"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,4 +136,121 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b[i:])
+}
+
+func TestResolveHostnamesURLsAndPorts(t *testing.T) {
+	set, err := Load([]string{
+		"example.com",
+		"https://secure.test",
+		"http://web.test/path?x=1",
+		"https://port.test:8443/x",
+		"192.0.2.5",
+		"http://192.0.2.6",
+		"direct.test:8080",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addrs := map[string][]netip.Addr{
+		"example.com": {netip.MustParseAddr("192.0.2.10")},
+		"secure.test": {netip.MustParseAddr("192.0.2.11"), netip.MustParseAddr("2001:db8::1")},
+		"web.test":    {netip.MustParseAddr("192.0.2.12")},
+		"port.test":   {netip.MustParseAddr("192.0.2.13")},
+		"direct.test": {netip.MustParseAddr("192.0.2.14")},
+	}
+	lookup := func(ctx context.Context, host string) ([]netip.Addr, error) {
+		found, ok := addrs[host]
+		if !ok {
+			return nil, fmt.Errorf("no such host")
+		}
+		return found, nil
+	}
+	res, err := set.Resolve(context.Background(), []int{80, 443, 8080}, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAddr := map[string]Host{}
+	for _, h := range res.Hosts {
+		byAddr[h.Addr.String()] = h
+	}
+	check := func(addr, ports, name string) {
+		t.Helper()
+		h, ok := byAddr[addr]
+		if !ok {
+			t.Fatalf("missing host %s in %+v", addr, res.Hosts)
+		}
+		if strings.Join(ints(h.Ports), ",") != ports || h.Name != name {
+			t.Fatalf("%s: ports=%v name=%q, want %s %q", addr, h.Ports, h.Name, ports, name)
+		}
+	}
+	check("192.0.2.5", "80,443,8080", "")
+	check("192.0.2.6", "80", "")
+	check("192.0.2.10", "80,443,8080", "example.com")
+	check("192.0.2.11", "443", "secure.test")
+	check("2001:db8::1", "443", "secure.test")
+	check("192.0.2.12", "80", "web.test")
+	check("192.0.2.13", "8443", "port.test")
+	check("192.0.2.14", "8080", "direct.test")
+}
+
+func TestResolveReportsLookupFailure(t *testing.T) {
+	set, err := Load([]string{"missing.test"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return nil, fmt.Errorf("dns failure")
+	}
+	if _, err := set.Resolve(context.Background(), []int{80}, lookup); err == nil || !strings.Contains(err.Error(), "missing.test") {
+		t.Fatalf("resolve error: %v", err)
+	}
+	empty := func(ctx context.Context, host string) ([]netip.Addr, error) { return nil, nil }
+	if _, err := set.Resolve(context.Background(), []int{80}, empty); err == nil {
+		t.Fatal("empty lookup must be an error")
+	}
+}
+
+func TestResolveExplicitPortWinsAndKeepsURLInsidePrefix(t *testing.T) {
+	set, err := Load([]string{"http://192.0.2.5", "192.0.2.5", "10.0.0.0/30", "https://10.0.0.1:8443"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := set.Resolve(context.Background(), []int{80, 443, 8080}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Spans) != 1 || res.Spans[0].Count != 4 {
+		t.Fatalf("spans: %+v", res.Spans)
+	}
+	byAddr := map[string]Host{}
+	for _, h := range res.Hosts {
+		byAddr[h.Addr.String()] = h
+	}
+	if strings.Join(ints(byAddr["192.0.2.5"].Ports), ",") != "80" {
+		t.Fatalf("explicit port did not win: %+v", byAddr["192.0.2.5"])
+	}
+	covered := byAddr["10.0.0.1"]
+	if strings.Join(ints(covered.Ports), ",") != "8443" {
+		t.Fatalf("explicit non-default port inside prefix was dropped: %+v", covered)
+	}
+	// A port already in the prefix defaults is left to the prefix; no duplicate job.
+	if _, ok := byAddr["10.0.0.0"]; ok {
+		t.Fatalf("span address leaked into hosts: %+v", res.Hosts)
+	}
+}
+
+func TestLoadRejectsInvalidSpecs(t *testing.T) {
+	for _, spec := range []string{
+		"ftp://example.com",
+		"http://",
+		"http://user:pass@example.com",
+		"http://example.com:99999",
+		"bad host",
+		"example.com:abc",
+		"http://exa mple.com",
+	} {
+		if _, err := Load([]string{spec}, ""); err == nil {
+			t.Errorf("%q was accepted", spec)
+		}
+	}
 }

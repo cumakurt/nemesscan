@@ -2,11 +2,14 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,15 +67,21 @@ License: GNU Affero General Public License v3.0 or later. See the LICENSE file.
 Usage:
   nemesscan --target 192.0.2.10
   nemesscan --target 192.0.2.0/24
+  nemesscan --target www.example.com
+  nemesscan --target https://www.example.com
   nemesscan --file targets.txt --port 80,443,8080
   nemesscan --target 192.0.2.10 --port 8080-8082 --json
   nemesscan --target 192.0.2.10 --poc enable
   nemesscan --target 192.0.2.10 --poc enable --cmd "whoami /all"
 
-Targets are IP addresses or CIDR prefixes. A file has one target per line.
-Blank lines and lines starting with # are ignored. Every address in a prefix
-is scanned. IPv4 prefixes are walked without storing every address.
-0.0.0.0/0 is rejected because it is the entire IPv4 address space.
+Targets are IP addresses, CIDR prefixes, hostnames, or http(s) URLs. A file
+has one target per line. Blank lines and lines starting with # are ignored.
+Hostnames are resolved to their addresses. A plain hostname scans the default
+ports like an IP; an http:// or https:// URL scans only its own port (80 or
+443, or the explicit port in the URL) and sends the hostname in the Host
+header. Every address in a prefix is scanned. IPv4 prefixes are walked
+without storing every address. 0.0.0.0/0 is rejected because it is the
+entire IPv4 address space.
 
 The default ports are 80, 443, and 8080. --port replaces that list.
 Connect and fingerprint run at the same time. --concurrency is the worker
@@ -191,6 +200,10 @@ the author.
 	if err != nil {
 		return Config{}, &usageError{msg: err.Error()}
 	}
+	hosts, hostSettings, spans, err := resolveTargets(set, ports)
+	if err != nil {
+		return Config{}, err
+	}
 
 	pocOn, err := parsePoc(*pocMode)
 	if err != nil {
@@ -231,8 +244,9 @@ the author.
 		OpenOnly: *openOnly,
 		Fresh:    *fresh,
 		Options: scan.Options{
-			Hosts:           set.Addrs,
-			Spans:           set.Spans,
+			Hosts:           hosts,
+			Spans:           spans,
+			HostSettings:    hostSettings,
 			Ports:           ports,
 			ConnectTimeout:  connectTimeout,
 			HTTPTimeout:     httpTimeout,
@@ -243,6 +257,34 @@ the author.
 			PocConfig:       pocConfig,
 		},
 	}, nil
+}
+
+// resolveTimeout bounds hostname lookups during argument parsing.
+const resolveTimeout = 15 * time.Second
+
+// resolveTargets turns hostname targets into addresses and builds per-host
+// port and name settings. An explicit URL or host:port keeps its own ports;
+// plain IPs and hostnames use defaultPorts.
+func resolveTargets(set targets.Set, defaultPorts []int) ([]netip.Addr, map[netip.Addr]scan.HostSetting, []targets.Span, error) {
+	ctx := context.Background()
+	if len(set.Names) > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, resolveTimeout)
+		defer cancel()
+	}
+	resolved, err := set.Resolve(ctx, defaultPorts, nil)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	hosts := make([]netip.Addr, 0, len(resolved.Hosts))
+	settings := make(map[netip.Addr]scan.HostSetting)
+	for _, h := range resolved.Hosts {
+		hosts = append(hosts, h.Addr)
+		if h.Name != "" || !slices.Equal(h.Ports, defaultPorts) {
+			settings[h.Addr] = scan.HostSetting{Ports: h.Ports, Name: h.Name}
+		}
+	}
+	return hosts, settings, resolved.Spans, nil
 }
 
 // buildPocConfig assembles the target assumptions. An explicit --winsxs or

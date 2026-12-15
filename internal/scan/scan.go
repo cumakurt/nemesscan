@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -103,11 +104,20 @@ type Summary struct {
 	PocCommand string `json:"poc_command,omitempty"`
 }
 
+// HostSetting overrides the scan defaults for one host: the port list chosen
+// by a URL or host:port target and the name to send in the Host header and
+// TLS SNI when the target came from a hostname.
+type HostSetting struct {
+	Ports []int
+	Name  string
+}
+
 // Options controls one scan. Zero timeouts and concurrency are replaced
 // with defaults.
 type Options struct {
 	Hosts          []netip.Addr
 	Spans          []targets.Span
+	HostSettings   map[netip.Addr]HostSetting
 	Ports          []int
 	ConnectTimeout time.Duration
 	HTTPTimeout    time.Duration
@@ -144,6 +154,52 @@ type job struct {
 	idx int
 }
 
+// portsForHost returns the ports to scan on one host. A URL or host:port
+// target overrides the default list for that host.
+func portsForHost(opt Options, ip netip.Addr) []int {
+	if hs, ok := opt.HostSettings[ip]; ok && len(hs.Ports) > 0 {
+		return hs.Ports
+	}
+	return opt.Ports
+}
+
+// nameForHost returns the hostname to use in the Host header and TLS SNI.
+func nameForHost(opt Options, ip netip.Addr) string {
+	return opt.HostSettings[ip].Name
+}
+
+// effectivePorts is the sorted union of every port the scan will try, shown in
+// the ports column. It differs from Options.Ports when URL targets add or
+// replace ports.
+func effectivePorts(opt Options) []int {
+	seen := make(map[int]bool)
+	any := false
+	for _, sp := range opt.Spans {
+		if sp.Count == 0 {
+			continue
+		}
+		any = true
+		for _, p := range opt.Ports {
+			seen[p] = true
+		}
+	}
+	for _, ip := range opt.Hosts {
+		any = true
+		for _, p := range portsForHost(opt, ip) {
+			seen[p] = true
+		}
+	}
+	if !any {
+		return append([]int(nil), opt.Ports...)
+	}
+	out := make([]int, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	slices.Sort(out)
+	return out
+}
+
 // Run dials every host and port and, as soon as a port accepts, fingerprints
 // it on a separate worker pool. Connects do not wait for HTTP. Each index is
 // written by only one worker. The summary is populated even when err is
@@ -168,7 +224,7 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 	}
 	summary := Summary{
 		Hosts:           hostN,
-		Ports:           append([]int(nil), opt.Ports...),
+		Ports:           effectivePorts(opt),
 		AssumeConfirmed: opt.AssumeConfirmed,
 		Poc:             opt.Poc,
 		PocCommand:      strings.TrimSpace(opt.PocCommand),
@@ -183,7 +239,7 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 
 	jobs := make([]job, 0, len(opt.Hosts)*len(opt.Ports))
 	for _, ip := range opt.Hosts {
-		for _, port := range opt.Ports {
+		for _, port := range portsForHost(opt, ip) {
 			jobs = append(jobs, job{ip: ip, port: port})
 		}
 	}
@@ -208,7 +264,7 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 		confirmed := confN.Load()
 		return view.Line(paint, view.Snapshot{
 			Hosts:           hostN,
-			Ports:           opt.Ports,
+			Ports:           summary.Ports,
 			Dialed:          dialed.Load(),
 			Total:           int64(len(jobs)),
 			Open:            open,
@@ -307,7 +363,7 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 // runStream walks large prefixes without storing every address or closed port.
 // Exposure candidates are kept so Ctrl+C can list them.
 func runStream(ctx context.Context, opt Options, summary Summary) (Summary, error) {
-	jobN := summary.Hosts * int64(len(opt.Ports))
+	jobN := streamJobCount(opt)
 	var dialed, opened, fingerprinted atomic.Int64
 	var httpN, iisN, candN, iisCVEN, confN, affN atomic.Int64
 	tr := newTracker(opt, Signature(opt), false, summary.Hosts, opt.Ports, jobN, jobN, opt.Resume)
@@ -326,7 +382,7 @@ func runStream(ctx context.Context, opt Options, summary Summary) (Summary, erro
 		confirmed := confN.Load()
 		return view.Line(paint, view.Snapshot{
 			Hosts:           summary.Hosts,
-			Ports:           opt.Ports,
+			Ports:           summary.Ports,
 			Dialed:          dialed.Load(),
 			Total:           jobN,
 			Open:            open,
@@ -434,11 +490,23 @@ func runStream(ctx context.Context, opt Options, summary Summary) (Summary, erro
 	return summary, ctx.Err()
 }
 
+// streamJobCount is the number of jobs produce will send.
+func streamJobCount(opt Options) int64 {
+	var n int64
+	for _, sp := range opt.Spans {
+		n += int64(sp.Count) * int64(len(opt.Ports))
+	}
+	for _, ip := range opt.Hosts {
+		n += int64(len(portsForHost(opt, ip)))
+	}
+	return n
+}
+
 func produce(ctx context.Context, opt Options, out chan<- job) {
 	defer close(out)
 	idx := 0
-	sendHost := func(ip netip.Addr) bool {
-		for _, port := range opt.Ports {
+	sendHost := func(ip netip.Addr, ports []int) bool {
+		for _, port := range ports {
 			select {
 			case <-ctx.Done():
 				return false
@@ -451,7 +519,7 @@ func produce(ctx context.Context, opt Options, out chan<- job) {
 	for _, sp := range opt.Spans {
 		stopped := false
 		sp.Each(func(ip netip.Addr) bool {
-			if !sendHost(ip) {
+			if !sendHost(ip, opt.Ports) {
 				stopped = true
 				return false
 			}
@@ -462,7 +530,7 @@ func produce(ctx context.Context, opt Options, out chan<- job) {
 		}
 	}
 	for _, ip := range opt.Hosts {
-		if !sendHost(ip) {
+		if !sendHost(ip, portsForHost(opt, ip)) {
 			return
 		}
 	}
@@ -503,7 +571,8 @@ func fingerprintOpen(ctx context.Context, j job, opt Options) EndpointResult {
 		res.Detail = "Scan cancelled before the HTTP fingerprint."
 		return res
 	}
-	got, err := fetch(ctx, j.ip, j.port, opt.ConnectTimeout, opt.HTTPTimeout)
+	serverName := nameForHost(opt, j.ip)
+	got, err := fetch(ctx, j.ip, j.port, serverName, opt.ConnectTimeout, opt.HTTPTimeout)
 	if err != nil {
 		if ctx.Err() != nil {
 			res.Verdict = VerdictCancelled
@@ -528,19 +597,19 @@ func fingerprintOpen(ctx context.Context, j job, opt Options) EndpointResult {
 	res.Exposures = assessed.Exposures
 	res.Detail = assessed.Detail
 	applyAssumption(&res, opt.AssumeConfirmed, assessed.DetailFor(true))
-	applyPoc(ctx, &res, opt, assessed)
+	applyPoc(ctx, &res, opt, assessed, serverName)
 	return res
 }
 
 // applyPoc runs the opt-in whoami verification and only then marks the
 // endpoint affected. A failed or skipped verification leaves Affected false,
 // so the affected list is never filled by header evidence alone.
-func applyPoc(ctx context.Context, res *EndpointResult, opt Options, assessed fingerprint.Assessment) {
+func applyPoc(ctx context.Context, res *EndpointResult, opt Options, assessed fingerprint.Assessment, serverName string) {
 	if !opt.Poc || !res.IIS || !res.ASPNETFramework || res.Scheme == "" {
 		return
 	}
 	res.ExploitProbe = true
-	site := poc.Site{Scheme: res.Scheme, Host: res.IP, Port: res.Port}
+	site := poc.Site{Scheme: res.Scheme, Host: res.IP, Port: res.Port, Name: serverName}
 	command := strings.TrimSpace(opt.PocCommand)
 	verifying := command == ""
 	if verifying {

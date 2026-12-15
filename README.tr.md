@@ -161,6 +161,9 @@ Programı bu dizinden `./nemesscan` olarak çalıştırın veya dizini `PATH` de
 ```sh
 ./nemesscan --target 192.0.2.10
 ./nemesscan --target 192.0.2.0/24
+./nemesscan --target www.example.com
+./nemesscan --target http://www.example.com
+./nemesscan --target https://www.example.com
 ./nemesscan -f targets.txt --port 80,443,8080
 ./nemesscan --target 192.0.2.10 --port 8080-8082 --json
 ./nemesscan --target 192.0.2.10 --poc enable
@@ -168,7 +171,14 @@ Programı bu dizinden `./nemesscan` olarak çalıştırın veya dizini `PATH` de
 ./nemesscan --target 192.0.2.0/24 --fresh
 ```
 
-Hedef bir IP adresi, CIDR öneki veya bunları içeren bir dosyadır. Dosyada satır başına bir hedef yazılır. Boş satırlar ve `#` ile başlayan satırlar yok sayılır. Ana makine adı kabul edilmez.
+Hedef bir IP adresi, CIDR öneki, ana makine adı veya `http://` / `https://` URL'sidir. Dosyada satır başına bir hedef yazılır. Boş satırlar ve `#` ile başlayan satırlar yok sayılır.
+
+- **IP adresi veya CIDR öneki**: varsayılan portları (veya `--port` listesini) tarar.
+- **Ana makine adı**, örnek `www.example.com`: DNS ile çözülür, dönen her adres varsayılan portlarda (veya `--port` listesinde) taranır. Ana makine adı `Host` başlığında ve TLS SNI'de gönderilir.
+- **`http://host` veya `https://host` URL'si**: DNS ile çözülür ve yalnızca o portu tarar — `http://` için `80`, `https://` için `443` veya URL'de açıkça yazılan port (`https://host:8443`). `--port` bu hedefe port eklemez. Yol ve sorgu yok sayılır. Ana makine adı `Host` başlığında ve TLS SNI'de gönderilir.
+- **Şemasız `host:port`**: çözülen adreste yalnızca o portu tarar.
+
+Çözülemeyen ana makine adı hatadır.
 
 IPv4 önekleri bellekte tek tek açılmaz. Adresler taranırken sırayla dolaşılır. Önekteki her adres, ağ ve yayın adresleri dahil, taranır. `0.0.0.0/0` tüm IPv4 adres alanını kapsadığı için reddedilir. IPv6 öneki bellekte açılır ve 65536 adresle sınırlıdır.
 
@@ -194,9 +204,9 @@ Durum dosyası hedef adresleri, hesap adları ve komut çıktısı içerebilir v
 
 | Seçenek | Anlamı |
 | --- | --- |
-| `--target`, `-t` | IP veya CIDR. Birden fazla kez verilebilir. |
+| `--target`, `-t` | IP adresi, CIDR öneki, ana makine adı veya http(s) URL'si. Birden fazla kez verilebilir. |
 | `--file`, `-f` | Hedef dosyası. |
-| `--port` | Port veya aralık. Varsayılan `80,443,8080`. Listeyi değiştirir. En fazla 128 port. |
+| `--port` | IP, CIDR ve şemasız ana makine adı hedefleri için port veya aralık. Varsayılan `80,443,8080`. Listeyi değiştirir. En fazla 128 port. URL veya `host:port` hedefi kendi portunu korur. |
 | `--connect-timeout` | TCP zaman aşımı. Varsayılan `2s` (100ms–30s). |
 | `--timeout` | Parmak izi ve PoC istekleri için HTTP zaman aşımı. Varsayılan `5s` (100ms–60s). |
 | `--concurrency` | Bağlantı havuzu ve parmak izi havuzu için işçi sayısı. Varsayılan 256, en fazla 512. |
@@ -213,7 +223,7 @@ Durum dosyası hedef adresleri, hesap adları ve komut çıktısı içerebilir v
 | `--max-segment` | http.sys `UrlSegmentMaxLength`. Varsayılan 260; yalnızca hedef bu kayıt değerini değiştirdiyse artırın. |
 | `--read-retries` | İniş sayfası başına geri okuma denemesi. Varsayılan 3 (1–10). |
 
-443 ve 8443 önce HTTPS dener. Diğer portlarda önce HTTP, sonra HTTPS denenir. Yönlendirmeler izlenmez. Varsayılan olarak yalnızca `GET /` gönderilir; `--poc enable` aşağıda anlatılan iki doğrulama isteğini ekler. Bağlantılar doğrudan kurulur. Hedefler ham IP olduğu için TLS sertifikası doğrulanmaz.
+443 ve 8443 önce HTTPS dener. Diğer portlarda önce HTTP, sonra HTTPS denenir. Yönlendirmeler izlenmez. Varsayılan olarak yalnızca `GET /` gönderilir; `--poc enable` aşağıda anlatılan iki doğrulama isteğini ekler. Bağlantılar doğrudan kurulur. Hedefler sıklıkla IP adresi veya kendinden imzalı sunucu olduğu için TLS sertifikası doğrulanmaz; ana makine adı hedeflerinde ad yine SNI ve `Host` başlığı için gönderilir.
 
 ### PoC kontrolü ve komut çalıştırma
 

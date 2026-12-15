@@ -302,6 +302,9 @@ func TestSignatureCoversShapeAndResultOptions(t *testing.T) {
 		"poc-dots":         func(o *Options) { o.PocConfig.Dots = 12 },
 		"poc-segment":      func(o *Options) { o.PocConfig.MaxSegment = 1024 },
 		"poc-candidates":   func(o *Options) { o.PocConfig.Candidates = []string{"candidate-a"} },
+		"host-ports": func(o *Options) {
+			o.HostSettings = map[netip.Addr]HostSetting{netip.MustParseAddr("127.0.0.1"): {Ports: []int{80}, Name: "example.com"}}
+		},
 	}
 	for name, change := range variants {
 		changed := base
