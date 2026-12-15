@@ -3,6 +3,7 @@ package report
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -26,7 +27,15 @@ const (
 	screenListLimit = 10
 )
 
+// JSONOptions records the final state of the local report.
+type JSONOptions struct {
+	Cancelled    bool
+	AffectedFile string
+	DetectedFile string
+}
+
 type document struct {
+	Cancelled       bool                  `json:"cancelled"`
 	Scanner         string                `json:"scanner"`
 	CVE             string                `json:"cve"`
 	CVEs            []string              `json:"cves"`
@@ -34,6 +43,7 @@ type document struct {
 	AssumeConfirmed bool                  `json:"assume_confirmed"`
 	Poc             bool                  `json:"poc"`
 	PocCommand      string                `json:"poc_command,omitempty"`
+	Resumed         bool                  `json:"resumed,omitempty"`
 	Hosts           int64                 `json:"hosts"`
 	FullResults     bool                  `json:"full_results"`
 	Ports           []int                 `json:"ports"`
@@ -47,8 +57,9 @@ type document struct {
 // WriteText writes counts, progress, and confirmed hosts on one line.
 // When affectedFile is set, the individual addresses stay in that file.
 // Color is used only when w is a terminal.
-func WriteText(w io.Writer, summary scan.Summary, affectedFile string) {
-	fmt.Fprintln(w, StatusLine(w, summary, affectedFile))
+func WriteText(w io.Writer, summary scan.Summary, affectedFile string) error {
+	_, err := fmt.Fprintln(w, StatusLine(w, summary, affectedFile))
+	return err
 }
 
 // StatusLine is the single status line for w, colored when w is a terminal.
@@ -63,7 +74,7 @@ func CancelLine(w io.Writer, summary scan.Summary, detectedFile string) string {
 	snap := snapshot(summary, "")
 	snap.Cancelled = true
 	snap.ConfirmedAddrs = nil
-	snap.AffectedFile = ""
+	snap.AffectedAddrs = nil
 	if detectedFile == "" {
 		snap.DetectedAddrs = detectedHosts(summary)
 	}
@@ -98,7 +109,8 @@ func snapshot(summary scan.Summary, affectedFile string) view.Snapshot {
 	pocHosts := affectedHosts(summary)
 	confirmed := confirmedHosts(summary)
 	affectedAddrs := pocHosts
-	if affectedFile != "" {
+	// A failed file write must not dump a long list of accounts to stdout.
+	if affectedFile != "" || len(pocHosts) > screenListLimit {
 		affectedAddrs = nil
 	}
 	total := summary.Jobs
@@ -132,31 +144,31 @@ func snapshot(summary scan.Summary, affectedFile string) view.Snapshot {
 	}
 }
 
-// affectedLines lists the endpoints the --poc whoami check verified.
-func affectedLines(summary scan.Summary) []string {
+// Only the explicit JSON output can include account names in this list.
+func affectedLines(summary scan.Summary, includeAccount bool) []string {
 	hosts := affectedHosts(summary)
 	lines := make([]string, len(hosts))
 	for i, host := range hosts {
 		lines[i] = host.Addr + "  affected"
-		if host.Output != "" {
+		if includeAccount && host.Output != "" {
 			lines[i] += "  whoami=" + host.Output
 		}
 	}
 	return lines
 }
 
-// affectedHosts returns the PoC-verified endpoints with the whoami output.
-// It is empty unless --poc verified the host.
+// Never treat arbitrary command output as an account name.
 func affectedHosts(summary scan.Summary) []view.AffectedHost {
 	hosts := make([]view.AffectedHost, 0)
 	for _, res := range summary.Results {
 		if !res.Affected {
 			continue
 		}
-		hosts = append(hosts, view.AffectedHost{
-			Addr:   net.JoinHostPort(res.IP, strconv.Itoa(res.Port)),
-			Output: res.PocOutput,
-		})
+		host := view.AffectedHost{Addr: net.JoinHostPort(res.IP, strconv.Itoa(res.Port))}
+		if res.PocStatus == "verified" {
+			host.Output = res.PocOutput
+		}
+		hosts = append(hosts, host)
 	}
 	return hosts
 }
@@ -228,39 +240,46 @@ func WriteAffectedFile(dir string, summary scan.Summary) (string, error) {
 	if !summary.Poc {
 		return "", nil
 	}
-	lines := affectedLines(summary)
+	lines := affectedLines(summary, false)
 	if len(lines) <= screenListLimit {
 		return "", nil
 	}
-	if dir == "" {
-		dir = "."
-	}
-	name := fmt.Sprintf("nemesscan-affected-%s-%d.txt", time.Now().Format("20060102-150405"), os.Getpid())
-	path := filepath.Join(dir, name)
-	f, err := os.Create(path)
+	return writeListFile(dir, "nemesscan-affected", "# CVE-2026-142748 affected endpoints", "", lines)
+}
+
+// Publish a private file only after a successful write and close. A hard
+// link creates the final name without replacing an existing file or symlink.
+func writePrivateReport(path string, write func(io.Writer) error) (published string, err error) {
+	path, err = filepath.Abs(path)
 	if err != nil {
-		return "", fmt.Errorf("create affected list: %w", err)
+		return "", err
 	}
-	fail := func(err error) (string, error) {
-		f.Close()
-		return "", fmt.Errorf("write affected list: %w", err)
+	f, err := os.CreateTemp(filepath.Dir(path), ".nemesscan-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("create temporary report: %w", err)
 	}
-	if _, err := fmt.Fprintln(f, "# CVE-2026-142748 hosts verified by the whoami check (--poc enable)"); err != nil {
-		return fail(err)
+	defer func() {
+		if removeErr := os.Remove(f.Name()); removeErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove temporary report: %w", removeErr))
+		}
+	}()
+	writeErr := write(f)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return "", fmt.Errorf("write report: %w", err)
 	}
+	if err := os.Link(f.Name(), path); err != nil {
+		return "", fmt.Errorf("publish report: %w", err)
+	}
+	return path, nil
+}
+
+func writeLines(w io.Writer, lines []string) error {
 	for _, line := range lines {
-		if _, err := fmt.Fprintln(f, line); err != nil {
-			return fail(err)
+		if _, err := fmt.Fprintln(w, line); err != nil {
+			return err
 		}
 	}
-	if err := f.Close(); err != nil {
-		return "", fmt.Errorf("write affected list: %w", err)
-	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return path, nil
-	}
-	return abs, nil
+	return nil
 }
 
 // WriteDetectionReport saves every exposure candidate with IP details.
@@ -271,20 +290,9 @@ func WriteDetectionReport(dir string, summary scan.Summary) (string, error) {
 	if len(records) == 0 {
 		return "", nil
 	}
-	if dir == "" {
-		dir = "."
-	}
 	written := time.Now()
 	name := fmt.Sprintf("nemesscan-detected-%s-%d.txt", written.Format("20060102-150405"), os.Getpid())
 	path := filepath.Join(dir, name)
-	f, err := os.Create(path)
-	if err != nil {
-		return "", fmt.Errorf("create detection report: %w", err)
-	}
-	fail := func(err error) (string, error) {
-		f.Close()
-		return "", fmt.Errorf("write detection report: %w", err)
-	}
 	header := []string{
 		"# CVE-2026-142748 and CVE-2026-105519 exposure candidates",
 	}
@@ -294,29 +302,20 @@ func WriteDetectionReport(dir string, summary scan.Summary) (string, error) {
 		header = append(header, "# These are not confirmed findings.")
 	}
 	header = append(header, "# written: "+written.Format(time.RFC3339))
-	for _, line := range header {
-		if _, err := fmt.Fprintln(f, line); err != nil {
-			return fail(err)
+	return writePrivateReport(path, func(w io.Writer) error {
+		if err := writeLines(w, header); err != nil {
+			return err
 		}
-	}
-	for _, rec := range records {
-		if _, err := fmt.Fprintln(f); err != nil {
-			return fail(err)
-		}
-		for _, line := range rec {
-			if _, err := fmt.Fprintln(f, line); err != nil {
-				return fail(err)
+		for _, rec := range records {
+			if _, err := fmt.Fprintln(w); err != nil {
+				return err
+			}
+			if err := writeLines(w, rec); err != nil {
+				return err
 			}
 		}
-	}
-	if err := f.Close(); err != nil {
-		return "", fmt.Errorf("write detection report: %w", err)
-	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return path, nil
-	}
-	return abs, nil
+		return nil
+	})
 }
 
 func detectionRecords(summary scan.Summary) [][]string {
@@ -343,18 +342,9 @@ func detectionRecords(summary scan.Summary) [][]string {
 			lines = append(lines, "  markers: "+strings.Join(res.Markers, "; "))
 		}
 		if res.PocStatus != "" {
-			pocLine := "  poc: " + res.PocStatus
-			if res.PocStatus == "verified" && res.PocOutput != "" {
-				pocLine += " whoami=" + res.PocOutput
-			} else if res.PocStatus == "executed" {
-				pocLine += " cmd=" + res.PocCommand
-			}
-			if res.PocDetail != "" {
-				pocLine += " (" + res.PocDetail + ")"
-			}
-			lines = append(lines, pocLine)
-		}
-		if res.Detail != "" {
+			// Both free-text detail fields can contain sensitive output.
+			lines = append(lines, "  poc: "+res.PocStatus)
+		} else if res.Detail != "" {
 			lines = append(lines, "  detail: "+res.Detail)
 		}
 		records = append(records, lines)
@@ -378,40 +368,17 @@ func WriteDetectedFile(dir string, summary scan.Summary) (string, error) {
 }
 
 func writeListFile(dir, prefix, title, note string, lines []string) (string, error) {
-	if dir == "" {
-		dir = "."
-	}
 	name := fmt.Sprintf("%s-%s-%d.txt", prefix, time.Now().Format("20060102-150405"), os.Getpid())
-	path := filepath.Join(dir, name)
-	f, err := os.Create(path)
-	if err != nil {
-		return "", fmt.Errorf("create list: %w", err)
-	}
-	fail := func(err error) (string, error) {
-		f.Close()
-		return "", fmt.Errorf("write list: %w", err)
-	}
-	if _, err := fmt.Fprintln(f, title); err != nil {
-		return fail(err)
-	}
+	header := []string{title}
 	if note != "" {
-		if _, err := fmt.Fprintln(f, note); err != nil {
-			return fail(err)
+		header = append(header, note)
+	}
+	return writePrivateReport(filepath.Join(dir, name), func(w io.Writer) error {
+		if err := writeLines(w, header); err != nil {
+			return err
 		}
-	}
-	for _, line := range lines {
-		if _, err := fmt.Fprintln(f, line); err != nil {
-			return fail(err)
-		}
-	}
-	if err := f.Close(); err != nil {
-		return "", fmt.Errorf("write list: %w", err)
-	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return path, nil
-	}
-	return abs, nil
+		return writeLines(w, lines)
+	})
 }
 
 // anyPocProbe is true when at least one endpoint received the --poc request.
@@ -440,15 +407,20 @@ func WriteCommandOutput(w io.Writer, summary scan.Summary) error {
 			return err
 		}
 		if res.PocStatus != "executed" {
-			fmt.Fprintf(w, "no output: %s\n", res.PocDetail)
+			if _, err := fmt.Fprintf(w, "no output: %s\n", res.PocDetail); err != nil {
+				return err
+			}
 			continue
 		}
 		if res.PocOutput != "" {
-			fmt.Fprintln(w, res.PocOutput)
+			if _, err := fmt.Fprintln(w, res.PocOutput); err != nil {
+				return err
+			}
 		}
 		if res.PocStderr != "" {
-			fmt.Fprintln(w, "--- stderr ---")
-			fmt.Fprintln(w, res.PocStderr)
+			if err := writeLines(w, []string{"--- stderr ---", res.PocStderr}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -457,9 +429,13 @@ func WriteCommandOutput(w io.Writer, summary scan.Summary) error {
 // WriteJSON writes the machine-readable report.
 // exploit_probe is true only when --poc sent the verification chain.
 // affected is omitted unless --poc verified a host.
-func WriteJSON(w io.Writer, summary scan.Summary, affectedFile, detectedFile string) error {
-	lines := affectedLines(summary)
+func WriteJSON(w io.Writer, summary scan.Summary, opt JSONOptions) error {
+	if opt.Cancelled {
+		opt.AffectedFile = ""
+	}
+	lines := affectedLines(summary, true)
 	doc := document{
+		Cancelled:       opt.Cancelled,
 		Scanner:         name,
 		CVE:             cve,
 		CVEs:            []string{fingerprint.CVEFramework, fingerprint.CVEIISPath},
@@ -467,12 +443,13 @@ func WriteJSON(w io.Writer, summary scan.Summary, affectedFile, detectedFile str
 		AssumeConfirmed: summary.AssumeConfirmed,
 		Poc:             summary.Poc,
 		PocCommand:      summary.PocCommand,
+		Resumed:         summary.Resumed,
 		Hosts:           summary.Hosts,
 		Ports:           summary.Ports,
 		Counts:          summary.Counts,
 		Affected:        lines,
-		AffectedFile:    affectedFile,
-		DetectedFile:    detectedFile,
+		AffectedFile:    opt.AffectedFile,
+		DetectedFile:    opt.DetectedFile,
 		FullResults:     summary.FullResults,
 		Results:         summary.Results,
 	}

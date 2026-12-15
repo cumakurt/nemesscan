@@ -171,6 +171,16 @@ Hedef bir IP adresi, CIDR öneki veya bunları içeren bir dosyadır. Dosyada sa
 
 IPv4 önekleri bellekte tek tek açılmaz. Adresler taranırken sırayla dolaşılır. Önekteki her adres, ağ ve yayın adresleri dahil, taranır. `0.0.0.0/0` tüm IPv4 adres alanını kapsadığı için reddedilir. IPv6 öneki bellekte açılır ve 65536 adresle sınırlıdır.
 
+## Durdurulan taramaya devam etme
+
+Tarama çalışırken ilerlemesini geçerli dizindeki `.nemesscan-state-<id>.json` dosyasına kaydeder. `id`, hedeflerin, portların ve sonucu değiştiren seçeneklerin — `--assume-confirmed`, `--poc`, `--cmd`, `--base-path`, `--dots`, `--max-segment` ve iniş listesi — kısa bir hash'idir. Zaman aşımları ve `--concurrency` bu kimliğe girmez; değiştirmeleri ilerlemeyi kaybettirmez.
+
+Tarama Ctrl+C ile durdurulur, sonlandırılır veya çökerse aynı komutu yeniden çalıştırın. `resuming: N/M jobs already done` satırını yazdırır, biten uçları atlar ve kalanlarla devam eder. Durdurmadan önceki tespitler, sayımlar ve `affected` sonuçları korunur ve nihai rapor ile dosyalara dahil edilir.
+
+Tarama bitince durum dosyası silinir ve sonraki koşu baştan başlar. `--fresh` kaydedilmiş durumu silip her an sıfırdan başlar. Farklı hedef veya sonucu değiştiren seçeneklerle yapılan tarama farklı durum dosyası kullanır ve kendi taramasına başlar; eski yarım kalmış durum dosyaları otomatik silinmez, artık gerekmediğinde `.nemesscan-state-*.json` dosyalarını silin. Aynı argümanlarla iki taramayı eşzamanlı çalıştırmayın: ikisi aynı durum dosyasına yazar.
+
+Durum dosyası hedef adresleri, hesap adları ve komut çıktısı içerebilir ve yalnızca sahibinin erişebileceği izinlerle oluşturulur. Tarama terk edilirse ve veriler diskte kalmamalıysa dosyayı silin.
+
 ## Seçenekler
 
 | Seçenek | Anlamı |
@@ -184,6 +194,7 @@ IPv4 önekleri bellekte tek tek açılmaz. Adresler taranırken sırayla dolaş�
 | `--json` | Makinece okunur raporu standart çıktıya yazar. |
 | `--open-only` | Uyumluluk için durur. Metin rapor zaten port satırı basmaz. |
 | `--assume-confirmed` | Her exposure candidate kaydını `confirmed` sayar. Yalnızca test ve laboratuvar koşuları içindir; başlıklar güncellemenin eksik olduğunu kanıtlamaz. |
+| `--fresh` | Kaydedilmiş ilerlemeyi yok sayıp siler ve taramaya baştan başlar. |
 | `--poc` | `--poc enable` kontrolü çalıştırır ve `affected` değerini doldurur. Başka bir değer kullanım hatasıdır. Varsayılan kapalıdır. |
 | `--cmd` | `whoami` yerine çalıştırılacak komut. `--poc enable` gerektirir. Standart çıktı ve hata çıktısı konak başına yazdırılır. |
 | `--winsxs` | WinSxS iniş dizini adı veya sayfa yolu, birden fazla kez verilebilir. Gömülü listeyi değiştirir. |
@@ -203,7 +214,7 @@ Bir koşu iki istektir: ilki hedefte `cmd` başlatır, ikincisi çıktıyı geri
 
 `--cmd` verilmediğinde bir konak yalnızca geri okunan yanıt komutun eklediği işaretle bitiyorsa ve önündeki metin tek bir Windows hesap adıysa `affected` sayılır. Kesilmiş geçici dosya, hata sayfası, yansıtılan payload veya erişim reddedildi iletisi kabul edilmez. `--cmd` verildiğinde geri okuma tamamlandığında konak `affected` sayılır, çünkü komut sonuna kadar çalışmıştır.
 
-Başarısızlık nedeni tespit dosyasına `poc: failed (<neden>)` olarak yazılır.
+Tespit dosyası başarısızlık durumunda yalnızca `poc: failed` kaydını içerir.
 
 `--cmd` konak başına bir blok yazdırır, böylece sonuç terminalde de okunur:
 
@@ -245,18 +256,24 @@ nemesscan  ... confirmed 1  affected 1  192.0.2.10:80 affected whoami=nt authori
 
 Satırda `CVE-2026-142748` ve `CVE-2026-105519` sayıları ayrı görünür.
 
-Bir exposure candidate bulunursa IP, port, CVE kimlikleri ve yanıt ayrıntıları `nemesscan-detected-YYYYMMDD-HHMMSS-<pid>.txt` dosyasına yazılır. Mutlak yol, durum satırının altındaki satırda yazılır. Dosya adındaki damga yerel zamandır ve dosya başlığında da tekrarlanır. Bu satırlar kesin bulgu değildir. `--assume-confirmed` verildiğinde satırlar `confirmed (assumed)` olarak işaretlenir ve dosya başlığı bunun bu anahtardan gelen bir varsayım olduğunu söyler. `--poc enable` verildiğinde satıra `poc: verified whoami=<hesap>` veya başarısızlık nedeni eklenir.
+Bir exposure candidate bulunursa IP, port, CVE kimlikleri ve yanıt ayrıntıları `nemesscan-detected-YYYYMMDD-HHMMSS-<pid>.txt` dosyasına yazılır. Mutlak yol, durum satırının altındaki satırda yazılır. Dosya adındaki damga yerel zamandır ve dosya başlığında da tekrarlanır. Bu satırlar kesin bulgu değildir. `--assume-confirmed` verildiğinde satırlar `confirmed (assumed)` olarak işaretlenir ve dosya başlığı bunun bu anahtardan gelen bir varsayım olduğunu söyler. Otomatik metin raporları PoC için yalnızca durum bilgisini saklar. Hesap adları, komutlar, komut çıktıları ve PoC hata ayrıntıları bu dosyalara yazılmaz.
+
+Unix sistemlerinde program yeni rapor dosyalarını yalnızca dosya sahibinin okuyup yazabileceği izinlerle oluşturur (`0600`). Aynı adlı dosya varsa işlem hata verir ve mevcut dosya korunur. Bu koruma eski raporları veya yönlendirilen standart çıktıyı kapsamaz. Terminal ve JSON çıktıları hassas veri içerebilir. İptal durumunda özet satırında hesap adları gösterilmez.
+
+Program metin raporunu önce aynı dizindeki geçici bir dosyaya yazar. Yazma ve kapatma başarılı olursa dosyaya son adını sabit bağlantı (hard link) ile verir. Dosya sistemi sabit bağlantıyı desteklemiyorsa program hata bildirir. Program zorla sonlandırılırsa dizinde `.nemesscan-*.tmp` dosyası kalabilir.
 
 Ctrl+C taramayı durdurur. O ana kadar bulunan exposure candidate kayıtları saklanır. Her adres `exposure_candidate` ve eşleşen CVE kimlikleriyle yazılır; örnek: `CVE-2026-142748,CVE-2026-105519`.
 
 - 10 veya daha az kayıt aynı satırda yazılır.
 - 10’dan fazla kayıt `nemesscan-detected-*.txt` dosyasına yazılır ve yol alt satırda yazılır.
 
-Bu dosya onaylanmış zafiyet listesi değildir. `--poc enable` ile 10’dan fazla konak doğrulanırsa, o liste `nemesscan-affected-*.txt` dosyasına her konak için hesap adıyla yazılır. O dosya yalnızca biten tarama için yazılır; Ctrl+C ile durdurulan tarama tespit listesini saklar.
+Bu dosya onaylanmış zafiyet listesi değildir. `--poc enable` ile 10’dan fazla konak doğrulanırsa, o liste `nemesscan-affected-*.txt` dosyasına hesap adları çıkarılarak yazılır. O dosya yalnızca biten tarama için yazılır; Ctrl+C ile durdurulan tarama tespit listesini saklar.
+
+JSON raporunda `cancelled` alanı Ctrl+C veya SIGTERM ile durdurulan işlemlerde `true`, normal tamamlanmada `false` olur. `full_results` alanı hangi kayıtların saklandığını belirtir. Tamamlanmayı kontrol ederken `cancelled` alanıyla birlikte çıkış koduna bakın.
 
 `--json` küçük taramalarda her port kaydını içerir. Yürüyerek taranan bir önekte JSON, sayıları ve exposure candidate kayıtlarını tutar; kapanmış her portu tutmaz.
 
-`--poc enable` ile JSON raporuna üst düzeyde `poc` ve `exploit_probe`, `--cmd` kullanıldıysa `poc_command`, en az bir konak etkilendiğinde `counts.affected`, her kayıt için de `verified`, `executed` veya `failed` değerini taşıyan `poc` eklenir. Etkilenen kayıt ayrıca `affected: true`, `poc_command` ve standart çıktıyı taşıyan `poc_output` içerir; komut hata çıktısı yazdıysa `poc_stderr` görünür. Hiçbir konak etkilenmediğinde `affected` boş değil, hiç yazılmaz. `exploit_probe`, tarayıcıdan en az bir kontrol isteği çıktığında doğrudur.
+Koşu kaydedilmiş ilerlemeden devam ettiyse `resumed` doğrudur. `--poc enable` ile JSON raporuna üst düzeyde `poc` ve `exploit_probe`, `--cmd` kullanıldıysa `poc_command`, en az bir konak etkilendiğinde `counts.affected`, her kayıt için de `verified`, `executed` veya `failed` değerini taşıyan `poc` eklenir. Etkilenen kayıt ayrıca `affected: true`, `poc_command` ve standart çıktıyı taşıyan `poc_output` içerir; komut hata çıktısı yazdıysa `poc_stderr` görünür. Hiçbir konak etkilenmediğinde `affected` boş değil, hiç yazılmaz. `exploit_probe`, tarayıcıdan en az bir kontrol isteği çıktığında doğrudur.
 
 Renk yalnızca terminalde kullanılır. `NO_COLOR` tanımlıysa veya `TERM=dumb` ise çıktı düz metindir.
 
@@ -265,6 +282,6 @@ Renk yalnızca terminalde kullanılır. `NO_COLOR` tanımlıysa veya `TERM=dumb`
 | Kod | Anlamı |
 | --- | --- |
 | 0 | Tarama bitti veya yardım istendi. |
-| 1 | Çalışma veya dosya hatası. |
+| 1 | Çalışma, dosya veya çıktı hatası. Çıktı hatası iptal koduna göre önceliklidir. |
 | 2 | Hatalı komut satırı. |
 | 130 | Tarama Ctrl+C veya SIGTERM ile durdu. |

@@ -171,6 +171,16 @@ A target is an IP address, a CIDR prefix, or a file of those. A file has one tar
 
 IPv4 prefixes are walked instead of stored. Every address in a prefix is scanned, including the network and broadcast addresses. `0.0.0.0/0` is rejected because it is the entire IPv4 address space. An IPv6 prefix is expanded in memory and is limited to 65536 addresses.
 
+## Resume interrupted scans
+
+While a scan runs, it saves its progress to `.nemesscan-state-<id>.json` in the current directory. The id is a short hash of the targets, ports, and the options that change results — `--assume-confirmed`, `--poc`, `--cmd`, `--base-path`, `--dots`, `--max-segment`, and the landing list. Timeouts and `--concurrency` are not part of the id, so tuning them keeps the progress.
+
+If the scan is stopped with Ctrl+C, terminated, or crashes, run the same command again. It prints `resuming: N/M jobs already done`, skips the endpoints that finished, and continues with the rest. Detections, counts, and `affected` results from before the stop are kept and appear in the final report and files.
+
+When a scan finishes, the state file is removed and the next run starts fresh. `--fresh` removes the saved state and starts over at any time. A scan with different targets or result-shaping flags uses a different state file, so it starts its own scan; old unfinished state files are not deleted automatically, remove `.nemesscan-state-*.json` when you no longer need them. Do not run two scans with the same arguments at the same time: both would write the same state file.
+
+The state file can contain target addresses, account names, and command output, and is created with owner-only permissions. Delete it if the scan is abandoned and the data should not remain on disk.
+
 ## Options
 
 | Option | Meaning |
@@ -184,6 +194,7 @@ IPv4 prefixes are walked instead of stored. Every address in a prefix is scanned
 | `--json` | Write the machine-readable report to stdout. |
 | `--open-only` | Kept for compatibility. The text report already omits per-port lines. |
 | `--assume-confirmed` | Count every exposure candidate as confirmed. Test and lab runs only; headers do not prove the update is missing. |
+| `--fresh` | Ignore and remove saved progress, then start the scan from the beginning. |
 | `--poc` | `--poc enable` runs the check and fills `affected`. Any other value is a usage error. Off by default. |
 | `--cmd` | Command to run instead of `whoami`. Requires `--poc enable`. Its stdout and stderr are printed per host. |
 | `--winsxs` | WinSxS landing directory name or page path, repeatable. Replaces the embedded list. |
@@ -203,7 +214,7 @@ One run is two requests: the first starts `cmd` on the target, the second reads 
 
 Without `--cmd`, a host counts as `affected` only when the read-back ends with the marker the command appends and the text before it is a single Windows account name. A truncated temp file, an error page, a reflected payload, or an access-denied message is rejected. With `--cmd`, a host counts as `affected` when the read-back completes, because the command ran to the end.
 
-The failure reason is written to the detection file as `poc: failed (<reason>)`.
+The detection file records only `poc: failed` for a failed check.
 
 `--cmd` prints one block per host, so the result is readable even on a terminal:
 
@@ -245,18 +256,24 @@ nemesscan  ... confirmed 1  affected 1  192.0.2.10:80 affected whoami=nt authori
 
 The line shows separate counts for `CVE-2026-142748` and `CVE-2026-105519`.
 
-When an exposure candidate is found, its IP, port, CVE ids, and response details are written to `nemesscan-detected-YYYYMMDD-HHMMSS-<pid>.txt`. The absolute path is printed on the next line, under the status line. The file name carries the local timestamp, and the file header repeats it. Those rows are not confirmed findings. With `--assume-confirmed` they are marked `confirmed (assumed)`, and the header says the confirmation is an assumption from that switch. With `--poc enable` a row also carries `poc: verified whoami=<account>` or the failure reason.
+When an exposure candidate is found, its IP, port, CVE ids, and response details are written to `nemesscan-detected-YYYYMMDD-HHMMSS-<pid>.txt`. The absolute path is printed on the next line, under the status line. The file name carries the local timestamp, and the file header repeats it. Those rows are not confirmed findings. With `--assume-confirmed` they are marked `confirmed (assumed)`, and the header says the confirmation is an assumption from that switch. Automatic text reports retain only the PoC status. They omit account names, commands, command output, and PoC error details.
+
+On Unix, the program creates new report files with owner-only permissions (`0600`). If a file already exists at the report path, creation fails and the existing file stays intact. These protections do not cover older reports or redirected standard output. Terminal and JSON output can contain sensitive data. The cancellation status line omits account names.
+
+The program writes each text report to a temporary file in the same directory. After a successful write and close, it creates the final name using a hard link. Filesystems without hard link support produce an error. A forced shutdown can leave a `.nemesscan-*.tmp` file behind.
 
 Ctrl+C stops the scan and keeps exposure candidates found so far. Each kept address is labeled `exposure_candidate` and the CVE ids that matched, for example `CVE-2026-142748,CVE-2026-105519`.
 
 - Up to 10 addresses stay on the line.
 - More than 10 are written to `nemesscan-detected-*.txt`, and the path is printed on the next line.
 
-That file is not a list of confirmed findings. With `--poc enable`, if more than 10 hosts were verified, that list is written to `nemesscan-affected-*.txt` with the account name for each host. That file is written only for a finished scan; a scan stopped with Ctrl+C keeps the detection list instead.
+That file is not a list of confirmed findings. With `--poc enable`, if more than 10 hosts were verified, that list is written to `nemesscan-affected-*.txt` without account names. That file is written only for a finished scan; a scan stopped with Ctrl+C keeps the detection list instead.
+
+The JSON field `cancelled` is `true` when Ctrl+C or SIGTERM interrupted the run and `false` on normal completion. The `full_results` field describes which records were retained. Check both `cancelled` and the exit code to determine whether the run completed successfully.
 
 `--json` includes every port record for a small scan. For a walked prefix it keeps the counts and the exposure candidates, not every closed port.
 
-With `--poc enable` the JSON report adds `poc` and `exploit_probe` at the top level, `poc_command` when `--cmd` was used, `counts.affected` when at least one host was affected, and per record `poc` with the value `verified`, `executed`, or `failed`. An affected record also carries `affected: true`, `poc_command`, and `poc_output` with the stdout; `poc_stderr` appears when the command wrote to stderr. `affected` is omitted, not empty, when nothing was affected. `exploit_probe` is true when at least one check request left the scanner.
+`resumed` is true when the run continued from saved progress. With `--poc enable` the JSON report adds `poc` and `exploit_probe` at the top level, `poc_command` when `--cmd` was used, `counts.affected` when at least one host was affected, and per record `poc` with the value `verified`, `executed`, or `failed`. An affected record also carries `affected: true`, `poc_command`, and `poc_output` with the stdout; `poc_stderr` appears when the command wrote to stderr. `affected` is omitted, not empty, when nothing was affected. `exploit_probe` is true when at least one check request left the scanner.
 
 Color is used only on a terminal. Output stays plain when `NO_COLOR` is set or `TERM=dumb`.
 
@@ -265,6 +282,6 @@ Color is used only on a terminal. Output stays plain when `NO_COLOR` is set or `
 | Code | Meaning |
 | --- | --- |
 | 0 | The scan finished, or help was requested. |
-| 1 | A runtime or file error. |
+| 1 | A runtime, file, or output error. Output errors take precedence over cancellation. |
 | 2 | A bad command line. |
 | 130 | The scan stopped on Ctrl+C or SIGTERM. |

@@ -92,6 +92,11 @@ type Summary struct {
 	// AssumeConfirmed is true when exposure candidates were counted as
 	// confirmed by --assume-confirmed for a test or lab run.
 	AssumeConfirmed bool `json:"assume_confirmed"`
+	// StateError reports that the progress file could not be saved. The scan
+	// itself still finished; only the next resume would start over.
+	StateError error `json:"-"`
+	// Resumed is true when this run continued from saved progress.
+	Resumed bool `json:"resumed,omitempty"`
 	// Poc is true when --poc enable ran the verification or a command.
 	Poc bool `json:"poc"`
 	// PocCommand is the operator command, empty when the verification ran.
@@ -120,7 +125,13 @@ type Options struct {
 	// PocConfig holds the target assumptions: base path, traversal depth,
 	// segment limit, landing list, and read-back retry.
 	PocConfig poc.Config
-	Status    io.Writer
+	// StateFile is the path of the resumable progress file. Empty disables
+	// saving progress.
+	StateFile string
+	// Resume is the saved progress from an earlier interrupted run. It is
+	// ignored when its signature or job count does not match this scan.
+	Resume *Progress
+	Status io.Writer
 	// Live redraws one status line. When nil, Run creates a rewriter for Status.
 	Live *style.Rewriter
 }
@@ -128,6 +139,9 @@ type Options struct {
 type job struct {
 	ip   netip.Addr
 	port int
+	// idx is the job index in scan order. A walked prefix sets it so the
+	// resumable progress can mark completed jobs.
+	idx int
 }
 
 // Run dials every host and port and, as soon as a port accepts, fingerprints
@@ -180,6 +194,10 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 	results := make([]EndpointResult, len(jobs))
 	var dialed, opened, fingerprinted atomic.Int64
 	var httpN, iisN, candN, iisCVEN, confN, affN atomic.Int64
+	tr := newTracker(opt, Signature(opt), true, hostN, opt.Ports, int64(len(jobs)), int64(len(jobs)), opt.Resume)
+	tr.applyToFull(results, jobs)
+	seedCounters(tr, &dialed, &opened, &fingerprinted, &httpN, &iisN, &candN, &iisCVEN, &confN, &affN)
+	summary.Resumed = tr != nil && tr.completedCount() > 0
 	rw := opt.Live
 	if rw == nil {
 		rw = style.NewRewriter(opt.Status)
@@ -209,6 +227,7 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 		rw.Update(line())
 	}
 	stop := progress(ctx, rw, line)
+	stopState := tr.startPeriodic()
 
 	// Buffered so a connect worker never waits for an HTTP request.
 	ready := make(chan int, len(jobs))
@@ -218,9 +237,14 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 		go func() {
 			defer fpWG.Done()
 			for idx := range ready {
-				results[idx] = fingerprintOpen(ctx, jobs[idx], opt)
-				tally(results[idx], &httpN, &iisN, &candN, &iisCVEN, &confN, &affN)
+				res := fingerprintOpen(ctx, jobs[idx], opt)
+				results[idx] = res
+				if res.Verdict == VerdictCancelled {
+					continue
+				}
+				tally(res, &httpN, &iisN, &candN, &iisCVEN, &confN, &affN)
 				fingerprinted.Add(1)
+				tr.complete(idx, res, false)
 			}
 		}()
 	}
@@ -232,10 +256,14 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 		go func() {
 			defer connectWG.Done()
 			for idx := range indexes {
+				if tr.isDone(idx) {
+					continue
+				}
 				res := dial(ctx, jobs[idx], opt.ConnectTimeout)
 				dialed.Add(1)
 				if !res.Open {
 					results[idx] = res
+					tr.complete(idx, res, false)
 					continue
 				}
 				opened.Add(1)
@@ -257,6 +285,10 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 	close(ready)
 	fpWG.Wait()
 	stop()
+	stopState()
+	if saveErr := tr.save(); saveErr != nil {
+		summary.StateError = saveErr
+	}
 	// A terminal keeps this line so the caller can overwrite it with the
 	// finished summary. A pipe gets one line and no ticker.
 	if !rw.Terminal() {
@@ -278,8 +310,11 @@ func runStream(ctx context.Context, opt Options, summary Summary) (Summary, erro
 	jobN := summary.Hosts * int64(len(opt.Ports))
 	var dialed, opened, fingerprinted atomic.Int64
 	var httpN, iisN, candN, iisCVEN, confN, affN atomic.Int64
+	tr := newTracker(opt, Signature(opt), false, summary.Hosts, opt.Ports, jobN, jobN, opt.Resume)
+	seedCounters(tr, &dialed, &opened, &fingerprinted, &httpN, &iisN, &candN, &iisCVEN, &confN, &affN)
+	summary.Resumed = tr != nil && tr.completedCount() > 0
 	var mu sync.Mutex
-	kept := make([]EndpointResult, 0)
+	kept := tr.restoredResults()
 
 	rw := opt.Live
 	if rw == nil {
@@ -310,6 +345,7 @@ func runStream(ctx context.Context, opt Options, summary Summary) (Summary, erro
 		rw.Update(line())
 	}
 	stop := progress(ctx, rw, line)
+	stopState := tr.startPeriodic()
 
 	workers := opt.Concurrency
 	if workers < 1 {
@@ -326,13 +362,17 @@ func runStream(ctx context.Context, opt Options, summary Summary) (Summary, erro
 			defer fpWG.Done()
 			for j := range ready {
 				res := fingerprintOpen(ctx, j, opt)
+				if res.Verdict == VerdictCancelled {
+					continue
+				}
 				tally(res, &httpN, &iisN, &candN, &iisCVEN, &confN, &affN)
-				if len(res.Exposures) > 0 || res.Confirmed || res.ExploitProbe {
+				if len(res.Exposures) > 0 || res.Confirmed || res.ExploitProbe || res.Affected {
 					mu.Lock()
 					kept = append(kept, res)
 					mu.Unlock()
 				}
 				fingerprinted.Add(1)
+				tr.complete(j.idx, res, true)
 			}
 		}()
 	}
@@ -343,9 +383,13 @@ func runStream(ctx context.Context, opt Options, summary Summary) (Summary, erro
 		go func() {
 			defer connectWG.Done()
 			for j := range jobs {
+				if tr.isDone(j.idx) {
+					continue
+				}
 				res := dial(ctx, j, opt.ConnectTimeout)
 				dialed.Add(1)
 				if !res.Open {
+					tr.complete(j.idx, res, true)
 					continue
 				}
 				opened.Add(1)
@@ -365,6 +409,10 @@ func runStream(ctx context.Context, opt Options, summary Summary) (Summary, erro
 	close(ready)
 	fpWG.Wait()
 	stop()
+	stopState()
+	if saveErr := tr.save(); saveErr != nil {
+		summary.StateError = saveErr
+	}
 	if !rw.Terminal() {
 		rw.Finish(line())
 	}
@@ -388,12 +436,14 @@ func runStream(ctx context.Context, opt Options, summary Summary) (Summary, erro
 
 func produce(ctx context.Context, opt Options, out chan<- job) {
 	defer close(out)
+	idx := 0
 	sendHost := func(ip netip.Addr) bool {
 		for _, port := range opt.Ports {
 			select {
 			case <-ctx.Done():
 				return false
-			case out <- job{ip: ip, port: port}:
+			case out <- job{ip: ip, port: port, idx: idx}:
+				idx++
 			}
 		}
 		return true
@@ -643,4 +693,22 @@ func progress(ctx context.Context, rw *style.Rewriter, line func() string) func(
 		close(stop)
 		wg.Wait()
 	}
+}
+
+// seedCounters starts the progress line from the completed jobs of an earlier
+// run so a resumed scan shows the totals so far instead of zero.
+func seedCounters(tr *progressTracker, dialed, opened, fingerprinted, httpN, iisN, candN, iisCVEN, confN, affN *atomic.Int64) {
+	if tr == nil {
+		return
+	}
+	counts := tr.countsSnapshot()
+	dialed.Store(tr.completedCount())
+	opened.Store(counts.Open)
+	fingerprinted.Store(counts.Open)
+	httpN.Store(counts.HTTP)
+	iisN.Store(counts.IIS)
+	candN.Store(counts.Candidates)
+	iisCVEN.Store(counts.CVE105519)
+	confN.Store(counts.Confirmed)
+	affN.Store(counts.Affected)
 }

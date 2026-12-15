@@ -1,4 +1,6 @@
 /nemesscan
 /nemesscan-detected-*.txt
 /nemesscan-affected-*.txt
+.nemesscan-*.tmp
 /__pycache__/
+.nemesscan-state-*.json

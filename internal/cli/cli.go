@@ -31,6 +31,8 @@ type Config struct {
 	Options  scan.Options
 	JSON     bool
 	OpenOnly bool
+	// Fresh discards saved progress for this scan instead of resuming it.
+	Fresh bool
 }
 
 // Parse reads args as they appear after the program name.
@@ -90,6 +92,10 @@ Those rows are not confirmed findings unless --assume-confirmed is set.
 lab runs. It is off by default and the line marks those hosts as assumed.
 The headers still do not show whether the updates are installed, so the
 result is an assumption, not proof.
+Progress is saved while the scan runs in .nemesscan-state-<id>.json in the
+current directory. If the scan is stopped or interrupted, running the same
+command again continues where it left off instead of starting over. The file
+is removed when the scan finishes; --fresh discards it and starts from zero.
 Use --json for the full per-port records. A walked prefix keeps counts and
 exposure candidates in that report, not every closed port.
 Connections are direct. TLS certificate checks are disabled because targets
@@ -139,6 +145,7 @@ the author.
 	asJSON := fs.Bool("json", false, "Write a JSON report to stdout")
 	openOnly := fs.Bool("open-only", false, "Accepted for compatibility; the text report already omits per-port lines")
 	assumeConfirmed := fs.Bool("assume-confirmed", false, "Count every exposure candidate as confirmed (test and lab runs only)")
+	fresh := fs.Bool("fresh", false, "Ignore saved progress and start the scan from the beginning")
 	pocMode := fs.String("poc", "", "Set to \"enable\" to run the whoami verification and fill affected")
 	pocCommand := fs.String("cmd", "", "Command to run on each matching host (needs --poc enable); empty runs whoami")
 	var winsxsSpecs []string
@@ -222,6 +229,7 @@ the author.
 	return Config{
 		JSON:     *asJSON,
 		OpenOnly: *openOnly,
+		Fresh:    *fresh,
 		Options: scan.Options{
 			Hosts:           set.Addrs,
 			Spans:           set.Spans,
@@ -266,10 +274,10 @@ func buildPocConfig(explicit []string, file, basePath string, dots, maxSegment, 
 // parsePoc accepts only an explicit "enable". Any other value is a usage
 // error, so a typo cannot turn the verification on or off by accident.
 func parsePoc(raw string) (bool, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	switch raw {
 	case "":
 		return false, nil
-	case "enable", "enabled":
+	case "enable":
 		return true, nil
 	default:
 		return false, fmt.Errorf("poc must be \"enable\" or empty, got %q", raw)

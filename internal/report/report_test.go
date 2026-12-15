@@ -3,8 +3,11 @@ package report
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -70,7 +73,7 @@ func TestTextAndJSONDoNotConfirmTheFinding(t *testing.T) {
 	}
 
 	var raw bytes.Buffer
-	if err := WriteJSON(&raw, summary, "", ""); err != nil {
+	if err := WriteJSON(&raw, summary, JSONOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	var doc struct {
@@ -124,7 +127,7 @@ func TestAssumeConfirmedIsMarkedInEveryReport(t *testing.T) {
 	}
 
 	var raw bytes.Buffer
-	if err := WriteJSON(&raw, summary, "", ""); err != nil {
+	if err := WriteJSON(&raw, summary, JSONOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	var doc struct {
@@ -193,6 +196,67 @@ func TestAssumeConfirmedIsMarkedInEveryReport(t *testing.T) {
 	}
 }
 
+func TestPrivateReports(t *testing.T) {
+	summary := scan.Summary{Poc: true}
+	for i := 1; i <= 11; i++ {
+		summary.Results = append(summary.Results, scan.EndpointResult{
+			IP: "192.0.2." + itoa(i), Port: 80, Verdict: fingerprint.VerdictCandidate,
+			Affected: true, PocStatus: "executed", PocCommand: "secret-command",
+			PocOutput: "secret-output\nsecond line", PocStderr: "secret-error",
+			Detail: "secret-detail", PocDetail: "secret-reason",
+		})
+	}
+	summary.Results[0].PocStatus = "verified"
+	summary.Results[0].PocOutput = "secret-account"
+	summary.Results = append(summary.Results, scan.EndpointResult{
+		IP: "192.0.2.12", Port: 80, Verdict: fingerprint.VerdictCandidate,
+		PocStatus: "failed", PocDetail: "secret-failure",
+	})
+	for name, write := range map[string]func(string, scan.Summary) (string, error){
+		"detection": WriteDetectionReport,
+		"affected":  WriteAffectedFile,
+		"cancelled": WriteDetectedFile,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, err := write(t.TempDir(), summary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+				t.Fatalf("group or other access: %o", info.Mode().Perm())
+			}
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(body, []byte("secret-")) {
+				t.Fatal("sensitive data leaked to the automatic report")
+			}
+		})
+	}
+}
+
+func TestPrivateReportDoesNotOverwrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "existing.txt")
+	if err := os.WriteFile(path, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := writePrivateReport(path, func(w io.Writer) error {
+		_, err := io.WriteString(w, "replacement")
+		return err
+	})
+	if !errors.Is(err, os.ErrExist) {
+		t.Fatalf("expected existing file error, got %v", err)
+	}
+	if body, err := os.ReadFile(path); err != nil || string(body) != "original" {
+		t.Fatalf("existing report changed: %q, %v", body, err)
+	}
+}
+
 func TestAffectedFileWhenListExceedsTen(t *testing.T) {
 	unconfirmed := scan.Summary{Results: make([]scan.EndpointResult, 0, 11)}
 	summary := scan.Summary{Poc: true, Counts: scan.Counts{Affected: 11}, Results: make([]scan.EndpointResult, 0, 11)}
@@ -229,11 +293,11 @@ func TestAffectedFileWhenListExceedsTen(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(body)
-	if !strings.Contains(text, "verified by the whoami check") {
-		t.Fatalf("file header missing:\n%s", text)
+	if !strings.Contains(text, "affected endpoints") || strings.Contains(text, "whoami") || strings.Contains(text, "defaultapppool") {
+		t.Fatalf("invalid or unredacted list:\n%s", text)
 	}
 	for i := 1; i <= 11; i++ {
-		line := "192.0.2." + itoa(i) + ":80  affected  whoami=iis apppool\\defaultapppool"
+		line := "192.0.2." + itoa(i) + ":80  affected\n"
 		if !strings.Contains(text, line) {
 			t.Fatalf("file missing %s\n%s", line, text)
 		}
@@ -512,7 +576,7 @@ func TestPocVerificationFillsAffected(t *testing.T) {
 	}
 
 	var raw bytes.Buffer
-	if err := WriteJSON(&raw, summary, "", ""); err != nil {
+	if err := WriteJSON(&raw, summary, JSONOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	var doc struct {
@@ -547,7 +611,7 @@ func TestPocVerificationFillsAffected(t *testing.T) {
 	summary.Results[0].PocOutput = ""
 	summary.Counts.Affected = 0
 	var failed bytes.Buffer
-	if err := WriteJSON(&failed, summary, "", ""); err != nil {
+	if err := WriteJSON(&failed, summary, JSONOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(failed.String(), `"affected":`) {
@@ -569,8 +633,8 @@ func TestPocVerificationFillsAffected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(body), "  poc: verified whoami=corp\\jdoe") {
-		t.Fatalf("detection report lost the poc result:\n%s", body)
+	if !strings.Contains(string(body), "  poc: verified\n") || strings.Contains(string(body), "jdoe") {
+		t.Fatalf("expected just the status in the detection report:\n%s", body)
 	}
 }
 
@@ -619,8 +683,11 @@ func TestCommandOutputPrintsPerHostBlocks(t *testing.T) {
 
 	summary.Results = summary.Results[:1]
 	var raw bytes.Buffer
-	if err := WriteJSON(&raw, summary, "", ""); err != nil {
+	if err := WriteJSON(&raw, summary, JSONOptions{}); err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(raw.String(), "whoami=") {
+		t.Fatal("command output was labeled as an account")
 	}
 	var doc struct {
 		PocCommand string `json:"poc_command"`

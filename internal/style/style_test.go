@@ -2,6 +2,8 @@ package style
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 )
@@ -73,5 +75,17 @@ func TestAllow(t *testing.T) {
 	}
 	if !allow(false, true) {
 		t.Fatal("a terminal should use color")
+	}
+}
+
+func TestFinishReportsWriteError(t *testing.T) {
+	reader, writer := io.Pipe()
+	reader.Close()
+	defer writer.Close()
+	for _, tty := range []bool{false, true} {
+		rw := &Rewriter{w: writer, tty: tty}
+		if err := rw.Finish("summary"); !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("tty=%v: %v", tty, err)
+		}
 	}
 }

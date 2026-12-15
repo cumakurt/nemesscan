@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -37,10 +38,32 @@ func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	signature := scan.Signature(cfg.Options)
+	statePath := scan.StatePath(".", signature)
+	if cfg.Fresh {
+		if err := scan.RemoveProgress(statePath); err != nil {
+			fmt.Fprintln(os.Stderr, "warning:", err)
+		}
+	} else if saved, err := scan.LoadProgress(statePath); err != nil {
+		fmt.Fprintln(os.Stderr, "warning: saved progress ignored:", err)
+	} else if saved != nil && saved.Signature == signature {
+		cfg.Options.Resume = saved
+		fmt.Fprintf(os.Stderr, "resuming: %d/%d jobs already done\n", saved.DoneCount(), saved.Jobs)
+	}
+	cfg.Options.StateFile = statePath
+
 	live := style.NewRewriter(os.Stderr)
 	cfg.Options.Status = os.Stderr
 	cfg.Options.Live = live
 	summary, err := scan.Run(ctx, cfg.Options)
+	if err == nil {
+		if removeErr := scan.RemoveProgress(statePath); removeErr != nil {
+			fmt.Fprintln(os.Stderr, "warning:", removeErr)
+		}
+	}
+	if summary.StateError != nil {
+		fmt.Fprintln(os.Stderr, "warning: could not save progress:", summary.StateError)
+	}
 	cancelled := errors.Is(err, context.Canceled)
 	var detectedFile, affectedFile string
 	var fileErr error
@@ -63,29 +86,31 @@ func run(args []string) int {
 		}
 		return report.FinishLine(w, summary, affectedFile)
 	}
-	writeLines := func(w *os.File) {
-		fmt.Fprintln(w, line(w))
-		if detectedFile != "" {
-			fmt.Fprintln(w, report.DetectionFileLine(w, detectedFile))
+	writeStatus := func(w *os.File, terminal bool) error {
+		var err error
+		if terminal {
+			err = live.Finish(line(w))
+		} else {
+			_, err = fmt.Fprintln(w, line(w))
 		}
+		if err == nil && detectedFile != "" {
+			_, err = fmt.Fprintln(w, report.DetectionFileLine(w, detectedFile))
+		}
+		return err
 	}
+	var statusErr, writeErr error
 	if live.Terminal() {
-		live.Finish(line(os.Stderr))
-		if detectedFile != "" {
-			fmt.Fprintln(os.Stderr, report.DetectionFileLine(os.Stderr, detectedFile))
-		}
+		statusErr = writeStatus(os.Stderr, true)
 	}
-	var writeErr error
 	if cfg.JSON {
-		jsonDetected := detectedFile
-		jsonAffected := affectedFile
-		if cancelled {
-			jsonAffected = ""
-		}
-		writeErr = report.WriteJSON(os.Stdout, summary, jsonAffected, jsonDetected)
+		writeErr = report.WriteJSON(os.Stdout, summary, report.JSONOptions{
+			Cancelled:    cancelled,
+			AffectedFile: affectedFile,
+			DetectedFile: detectedFile,
+		})
 	} else {
 		if !interactive {
-			writeLines(os.Stdout)
+			writeErr = writeStatus(os.Stdout, false)
 		}
 		if summary.PocCommand != "" && !cancelled && writeErr == nil {
 			// The command output is the deliverable, so it is printed after
@@ -93,19 +118,20 @@ func run(args []string) int {
 			writeErr = report.WriteCommandOutput(os.Stdout, summary)
 		}
 	}
-	if writeErr != nil {
-		fmt.Fprintln(os.Stderr, "error:", writeErr)
+	return finish(os.Stderr, err, errors.Join(fileErr, statusErr, writeErr))
+}
+
+// An output error takes precedence even when cancellation was requested.
+func finish(stderr io.Writer, runErr, outputErr error) int {
+	if outputErr != nil {
+		fmt.Fprintln(stderr, "error:", outputErr)
 		return 1
 	}
-	if fileErr != nil {
-		fmt.Fprintln(os.Stderr, "error:", fileErr)
-		return 1
+	if errors.Is(runErr, context.Canceled) {
+		return 130
 	}
-	if err != nil {
-		if cancelled {
-			return 130
-		}
-		fmt.Fprintln(os.Stderr, "error:", err)
+	if runErr != nil {
+		fmt.Fprintln(stderr, "error:", runErr)
 		return 1
 	}
 	return 0

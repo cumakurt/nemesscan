@@ -95,41 +95,48 @@ func (r *Rewriter) Update(line string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.paint(line, false)
+	_ = r.paint(line, false)
 }
 
 // Finish writes the final line. A terminal overwrites the status in place
 // and then moves to the next line. A pipe receives this line once.
-func (r *Rewriter) Finish(line string) {
+func (r *Rewriter) Finish(line string) error {
 	if r == nil {
-		return
+		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.tty {
-		fmt.Fprintln(r.w, sanitize(line))
-		return
+		_, err := fmt.Fprintln(r.w, sanitize(line))
+		return err
 	}
-	r.paint(line, true)
+	return r.paint(line, true)
 }
 
-func (r *Rewriter) paint(line string, final bool) {
+func (r *Rewriter) paint(line string, final bool) error {
 	line = sanitize(line)
 	width := 0
 	if r.file != nil {
 		width = termCols(r.file)
 	}
+	var out strings.Builder
 	if r.rows > 1 {
-		fmt.Fprintf(r.w, "\x1b[%dA", r.rows-1)
+		fmt.Fprintf(&out, "\x1b[%dA", r.rows-1)
 	}
-	fmt.Fprint(r.w, "\r\x1b[J")
-	fmt.Fprint(r.w, line)
+	out.WriteString("\r\x1b[J")
+	out.WriteString(line)
 	if final {
-		fmt.Fprint(r.w, "\n")
-		r.rows = 0
-		return
+		out.WriteByte('\n')
 	}
-	r.rows = cursorRows(line, width)
+	if _, err := io.WriteString(r.w, out.String()); err != nil {
+		return err
+	}
+	if final {
+		r.rows = 0
+	} else {
+		r.rows = cursorRows(line, width)
+	}
+	return nil
 }
 
 func sanitize(line string) string {

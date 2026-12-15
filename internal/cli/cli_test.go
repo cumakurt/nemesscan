@@ -109,16 +109,11 @@ func TestPocFlag(t *testing.T) {
 	if cfg, err := Parse(base, io.Discard); err != nil || cfg.Options.Poc {
 		t.Fatalf("poc must be off by default: %+v %v", cfg.Options, err)
 	}
-	for _, value := range []string{"enable", "ENABLE", " enabled "} {
-		cfg, err := Parse(append(base, "--poc", value), io.Discard)
-		if err != nil {
-			t.Fatalf("%q: %v", value, err)
-		}
-		if !cfg.Options.Poc {
-			t.Fatalf("%q did not enable the verification", value)
-		}
+	cfg, err := Parse(append(base, "--poc", "enable"), io.Discard)
+	if err != nil || !cfg.Options.Poc {
+		t.Fatalf("explicit opt-in: %+v %v", cfg.Options, err)
 	}
-	for _, value := range []string{"true", "1", "disable", "yes"} {
+	for _, value := range []string{"true", "1", "disable", "yes", "enabled", "ENABLE", " enable ", " enabled "} {
 		if _, err := Parse(append(base, "--poc", value), io.Discard); !errors.Is(err, ErrUsage) {
 			t.Fatalf("%q should be a usage error, got %v", value, err)
 		}
@@ -213,5 +208,16 @@ func TestPocTuningBounds(t *testing.T) {
 		if _, err := Parse(append(base, bad...), io.Discard); !errors.Is(err, ErrUsage) {
 			t.Fatalf("%v should be a usage error, got %v", bad, err)
 		}
+	}
+}
+
+func TestFreshFlag(t *testing.T) {
+	cfg, err := Parse([]string{"--target", "192.0.2.10"}, io.Discard)
+	if err != nil || cfg.Fresh {
+		t.Fatalf("fresh must be off by default: %+v %v", cfg, err)
+	}
+	cfg, err = Parse([]string{"--target", "192.0.2.10", "--fresh"}, io.Discard)
+	if err != nil || !cfg.Fresh {
+		t.Fatalf("--fresh was not applied: %+v %v", cfg, err)
 	}
 }
