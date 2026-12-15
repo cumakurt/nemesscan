@@ -101,6 +101,70 @@ func TestTextAndJSONDoNotConfirmTheFinding(t *testing.T) {
 	}
 }
 
+func TestAssumeConfirmedIsMarkedInEveryReport(t *testing.T) {
+	summary := scan.Summary{
+		AssumeConfirmed: true,
+		Results: []scan.EndpointResult{{
+			IP: "192.0.2.10", Port: 443, Open: true, Scheme: "https", Status: 200,
+			Confirmed: true, AssumedConfirmed: true,
+			Verdict: fingerprint.VerdictCandidate,
+		}},
+		Counts: scan.Counts{Open: 1, HTTP: 1, Confirmed: 1},
+	}
+
+	var text bytes.Buffer
+	WriteText(&text, summary, "")
+	if !strings.Contains(text.String(), "192.0.2.10:443 confirmed (assumed)") {
+		t.Fatalf("text report did not mark the assumption:\n%s", text.String())
+	}
+
+	var raw bytes.Buffer
+	if err := WriteJSON(&raw, summary, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		AssumeConfirmed bool     `json:"assume_confirmed"`
+		Affected        []string `json:"affected"`
+		Results         []struct {
+			AssumedConfirmed bool `json:"assumed_confirmed"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(raw.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if !doc.AssumeConfirmed || len(doc.Affected) != 1 || !strings.Contains(doc.Affected[0], "confirmed (assumed)") {
+		t.Fatalf("document: %+v", doc)
+	}
+	if len(doc.Results) != 1 || !doc.Results[0].AssumedConfirmed {
+		t.Fatalf("results: %+v", doc.Results)
+	}
+
+	many := scan.Summary{AssumeConfirmed: true}
+	for i := 0; i < 11; i++ {
+		many.Results = append(many.Results, scan.EndpointResult{
+			IP: "192.0.2." + itoa(i+1), Port: 80, Confirmed: true, AssumedConfirmed: true,
+		})
+	}
+	path, err := WriteAffectedFile(t.TempDir(), many)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path == "" {
+		t.Fatal("affected file was not written")
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(body)
+	if !strings.Contains(got, "assumed by --assume-confirmed") {
+		t.Fatalf("affected header did not mark the assumption:\n%s", got)
+	}
+	if !strings.Contains(got, "192.0.2.1:80  confirmed (assumed)") {
+		t.Fatalf("affected line did not mark the assumption:\n%s", got)
+	}
+}
+
 func TestAffectedFileWhenListExceedsTen(t *testing.T) {
 	unconfirmed := scan.Summary{Results: make([]scan.EndpointResult, 0, 11)}
 	summary := scan.Summary{Results: make([]scan.EndpointResult, 0, 11)}

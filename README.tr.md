@@ -15,11 +15,11 @@ Yalnızca izin verilen sistemleri tarayın.
 | CVE-2026-142748 | Microsoft IIS ve ASP.NET Framework birlikte vardır | 2026-12-08 .NET Framework güvenlik güncellemesi |
 | CVE-2026-105519 | Microsoft IIS tanınır; ASP.NET Framework şart değildir | 2026-12-10 Windows güvenlik güncellemesi |
 
-`Microsoft-HTTPAPI` ve IIS’siz ASP.NET Core sayılmaz. Sayım bir exposure candidate kaydıdır. Tarayıcı bir konağı kesin onaylamaz.
+`Microsoft-HTTPAPI` ve IIS’siz ASP.NET Core sayılmaz. Sayım bir exposure candidate kaydıdır. Tarayıcı bir konağı kesin onaylamaz. `--assume-confirmed` yalnızca test için exposure candidate kayıtlarını `confirmed` sayar; güncellemenin eksik olduğunu kanıtlamaz.
 
 ## Bulguyu kapatma
 
-Exposure candidate, ürünün görüldüğü anlamına gelir. Güvenlik güncellemesinin eksik olduğunu kanıtlamaz. Bu tarayıcı istismar isteği göndermediği için `confirmed` 0 kalır. Emin olmak için o sunucunun güncelleme kaydına bakın. Tespit dosyası, kontrol edilecek sunucuların listesidir.
+Exposure candidate, ürünün görüldüğü anlamına gelir. Güvenlik güncellemesinin eksik olduğunu kanıtlamaz. Bu tarayıcı istismar isteği göndermediği için `confirmed` 0 kalır; yalnızca `--assume-confirmed` bu sayacı doldurur ve sonucu varsayım olarak işaretler. Emin olmak için o sunucunun güncelleme kaydına bakın. Tespit dosyası, kontrol edilecek sunucuların listesidir.
 
 İki güncelleme de kurulur. Biri diğerinin yerine geçmez.
 
@@ -108,6 +108,7 @@ IPv4 önekleri bellekte tek tek açılmaz. Adresler taranırken sırayla dolaş�
 | `--concurrency` | Bağlantı havuzu ve parmak izi havuzu için işçi sayısı. Varsayılan 256, en fazla 512. |
 | `--json` | Makinece okunur raporu standart çıktıya yazar. |
 | `--open-only` | Uyumluluk için durur. Metin rapor zaten port satırı basmaz. |
+| `--assume-confirmed` | Her exposure candidate kaydını `confirmed` sayar. Yalnızca test ve laboratuvar koşuları içindir; başlıklar güncellemenin eksik olduğunu kanıtlamaz. |
 
 443 ve 8443 önce HTTPS dener. Diğer portlarda önce HTTP, sonra HTTPS denenir. Yönlendirmeler izlenmez. Yalnızca `GET /` gönderilir. Bağlantılar doğrudan kurulur. Hedefler ham IP olduğu için TLS sertifikası doğrulanmaz.
 
@@ -115,7 +116,7 @@ IPv4 önekleri bellekte tek tek açılmaz. Adresler taranırken sırayla dolaş�
 
 Terminalde özet ve ilerleme aynı satırda güncellenir. Satır aşağı akmaz.
 
-Normal bitişte satırda listelenen adresler yalnızca `confirmed` kayıtlardır. Bu tarayıcı iki bulgu için de kesin onay üretmez, bu yüzden o liste boş kalır. Satırda `CVE-2026-142748` ve `CVE-2026-105519` sayıları ayrı görünür.
+Normal bitişte satırda listelenen adresler yalnızca `confirmed` kayıtlardır. Bu tarayıcı iki bulgu için de kesin onay üretmez, bu yüzden `--assume-confirmed` verilmedikçe o liste boş kalır. Bu anahtar verildiğinde her exposure candidate `confirmed (assumed)` olarak listelenir; işaret, sonucu gerçek bir onaydan ayırır. Satırda `CVE-2026-142748` ve `CVE-2026-105519` sayıları ayrı görünür.
 
 Bir exposure candidate bulunursa IP, port, CVE kimlikleri ve yanıt ayrıntıları `nemesscan-detected-YYYYMMDD-HHMMSS-<pid>.txt` dosyasına yazılır. Mutlak yol, durum satırının altındaki satırda yazılır. Dosya adındaki damga yerel zamandır ve dosya başlığında da tekrarlanır. Bu satırlar kesin bulgu değildir.
 

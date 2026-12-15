@@ -25,6 +25,19 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.JSON || cfg.OpenOnly {
 		t.Fatal("expected text output of every port")
 	}
+	if cfg.Options.AssumeConfirmed {
+		t.Fatal("exposure candidates must not be confirmed by default")
+	}
+}
+
+func TestParseAssumeConfirmed(t *testing.T) {
+	cfg, err := Parse([]string{"--target", "192.0.2.10", "--assume-confirmed"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Options.AssumeConfirmed {
+		t.Fatal("--assume-confirmed was not applied")
+	}
 }
 
 func TestParseFileAndCustomPorts(t *testing.T) {

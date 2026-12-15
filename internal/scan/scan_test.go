@@ -141,6 +141,48 @@ func TestRunSingleWorkerStillClassifiesEveryPort(t *testing.T) {
 	}
 }
 
+func TestRunAssumeConfirmedMarksExposureCandidates(t *testing.T) {
+	iis := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		rejectUnexpected(t, r)
+		w.Header().Set("Server", "Microsoft-IIS/10.0")
+		w.Header().Set("X-AspNet-Version", "4.0.30319")
+		w.Header().Set("X-Powered-By", "ASP.NET")
+		w.WriteHeader(http.StatusOK)
+	})
+	nginx := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		rejectUnexpected(t, r)
+		w.Header().Set("Server", "nginx/1.27.0")
+		w.WriteHeader(http.StatusOK)
+	})
+
+	summary, err := Run(context.Background(), Options{
+		Hosts:           []netip.Addr{netip.MustParseAddr("127.0.0.1")},
+		Ports:           []int{portOf(t, iis.URL), portOf(t, nginx.URL)},
+		ConnectTimeout:  300 * time.Millisecond,
+		HTTPTimeout:     time.Second,
+		Concurrency:     2,
+		AssumeConfirmed: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !summary.AssumeConfirmed || summary.Counts.Confirmed != 1 || summary.Counts.Candidates != 1 {
+		t.Fatalf("summary: %+v", summary)
+	}
+	byPort := map[int]EndpointResult{}
+	for _, res := range summary.Results {
+		byPort[res.Port] = res
+	}
+	hit := byPort[portOf(t, iis.URL)]
+	if !hit.Confirmed || !hit.AssumedConfirmed || !strings.Contains(hit.Detail, "--assume-confirmed") {
+		t.Fatalf("exposure candidate was not marked assumed: %+v", hit)
+	}
+	miss := byPort[portOf(t, nginx.URL)]
+	if miss.Confirmed || miss.AssumedConfirmed {
+		t.Fatalf("non-IIS response was confirmed: %+v", miss)
+	}
+}
+
 func TestRunHTTPSFallback(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rejectUnexpected(t, r)

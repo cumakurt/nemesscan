@@ -27,18 +27,19 @@ const (
 )
 
 type document struct {
-	Scanner      string                `json:"scanner"`
-	CVE          string                `json:"cve"`
-	CVEs         []string              `json:"cves"`
-	ExploitProbe bool                  `json:"exploit_probe"`
-	Hosts        int64                 `json:"hosts"`
-	FullResults  bool                  `json:"full_results"`
-	Ports        []int                 `json:"ports"`
-	Counts       scan.Counts           `json:"counts"`
-	Affected     []string              `json:"affected"`
-	AffectedFile string                `json:"affected_file,omitempty"`
-	DetectedFile string                `json:"detected_file,omitempty"`
-	Results      []scan.EndpointResult `json:"results"`
+	Scanner         string                `json:"scanner"`
+	CVE             string                `json:"cve"`
+	CVEs            []string              `json:"cves"`
+	ExploitProbe    bool                  `json:"exploit_probe"`
+	AssumeConfirmed bool                  `json:"assume_confirmed"`
+	Hosts           int64                 `json:"hosts"`
+	FullResults     bool                  `json:"full_results"`
+	Ports           []int                 `json:"ports"`
+	Counts          scan.Counts           `json:"counts"`
+	Affected        []string              `json:"affected"`
+	AffectedFile    string                `json:"affected_file,omitempty"`
+	DetectedFile    string                `json:"detected_file,omitempty"`
+	Results         []scan.EndpointResult `json:"results"`
 }
 
 // WriteText writes counts, progress, and confirmed hosts on one line.
@@ -121,6 +122,7 @@ func snapshot(summary scan.Summary, affectedFile string) view.Snapshot {
 		Affected:        int64(len(hosts)),
 		ConfirmedAddrs:  addrs,
 		AffectedFile:    affectedFile,
+		AssumeConfirmed: summary.AssumeConfirmed,
 	}
 }
 
@@ -129,9 +131,17 @@ func affectedLines(summary scan.Summary) []string {
 	hosts := confirmedHosts(summary)
 	lines := make([]string, len(hosts))
 	for i, addr := range hosts {
-		lines[i] = addr + "  confirmed"
+		lines[i] = addr + "  " + confirmedLabel(summary.AssumeConfirmed)
 	}
 	return lines
+}
+
+// confirmedLabel marks a count as an assumption when --assume-confirmed set it.
+func confirmedLabel(assumed bool) string {
+	if assumed {
+		return "confirmed (assumed)"
+	}
+	return "confirmed"
 }
 
 func confirmedHosts(summary scan.Summary) []string {
@@ -197,7 +207,11 @@ func WriteAffectedFile(dir string, summary scan.Summary) (string, error) {
 		f.Close()
 		return "", fmt.Errorf("write affected list: %w", err)
 	}
-	if _, err := fmt.Fprintln(f, "# CVE-2026-142748 confirmed findings"); err != nil {
+	if summary.AssumeConfirmed {
+		if _, err := fmt.Fprintln(f, "# CVE-2026-142748 confirmed findings (assumed by --assume-confirmed for testing; headers do not prove the update is missing)"); err != nil {
+			return fail(err)
+		}
+	} else if _, err := fmt.Fprintln(f, "# CVE-2026-142748 confirmed findings"); err != nil {
 		return fail(err)
 	}
 	for _, line := range lines {
@@ -351,18 +365,19 @@ func writeListFile(dir, prefix, title, note string, lines []string) (string, err
 func WriteJSON(w io.Writer, summary scan.Summary, affectedFile, detectedFile string) error {
 	lines := affectedLines(summary)
 	doc := document{
-		Scanner:      name,
-		CVE:          cve,
-		CVEs:         []string{fingerprint.CVEFramework, fingerprint.CVEIISPath},
-		ExploitProbe: false,
-		Hosts:        summary.Hosts,
-		Ports:        summary.Ports,
-		Counts:       summary.Counts,
-		Affected:     lines,
-		AffectedFile: affectedFile,
-		DetectedFile: detectedFile,
-		FullResults:  summary.FullResults,
-		Results:      summary.Results,
+		Scanner:         name,
+		CVE:             cve,
+		CVEs:            []string{fingerprint.CVEFramework, fingerprint.CVEIISPath},
+		ExploitProbe:    false,
+		AssumeConfirmed: summary.AssumeConfirmed,
+		Hosts:           summary.Hosts,
+		Ports:           summary.Ports,
+		Counts:          summary.Counts,
+		Affected:        lines,
+		AffectedFile:    affectedFile,
+		DetectedFile:    detectedFile,
+		FullResults:     summary.FullResults,
+		Results:         summary.Results,
 	}
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)

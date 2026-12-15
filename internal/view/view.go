@@ -25,6 +25,9 @@ type Snapshot struct {
 	Affected        int64
 	ConfirmedAddrs  []string
 	AffectedFile    string
+	// AssumeConfirmed labels confirmed counts as assumptions from
+	// --assume-confirmed.
+	AssumeConfirmed bool
 	// Cancelled is set when the operator stopped the scan.
 	// DetectedAddrs and DetectedFile are exposure candidates kept up to that moment.
 	Cancelled     bool
@@ -67,6 +70,9 @@ func Line(p style.Painter, s Snapshot) string {
 		b.WriteString(p.Critical(addr))
 		b.WriteByte(' ')
 		b.WriteString(p.Critical("confirmed"))
+		if s.AssumeConfirmed {
+			b.WriteString(p.Critical(" (assumed)"))
+		}
 	}
 	return b.String()
 }

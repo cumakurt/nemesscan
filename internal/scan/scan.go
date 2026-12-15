@@ -28,7 +28,9 @@ const (
 )
 
 // EndpointResult is one IP and port after both scan phases.
-// Confirmed and ExploitProbe stay false: this scanner never sends an exploit request.
+// ExploitProbe stays false: this scanner never sends an exploit request.
+// Confirmed stays false unless --assume-confirmed is set; that flag confirms
+// exposure candidates for test runs without proving the update is missing.
 type EndpointResult struct {
 	IP              string   `json:"ip"`
 	Port            int      `json:"port"`
@@ -44,8 +46,11 @@ type EndpointResult struct {
 	Verdict         string   `json:"verdict"`
 	Exposures       []string `json:"exposures,omitempty"`
 	Confirmed       bool     `json:"confirmed"`
-	ExploitProbe    bool     `json:"exploit_probe"`
-	Detail          string   `json:"detail"`
+	// AssumedConfirmed is true when Confirmed comes from --assume-confirmed.
+	// The headers alone do not prove the security update is missing.
+	AssumedConfirmed bool   `json:"assumed_confirmed,omitempty"`
+	ExploitProbe     bool   `json:"exploit_probe"`
+	Detail           string `json:"detail"`
 }
 
 // Counts summarizes a finished or interrupted scan.
@@ -69,6 +74,9 @@ type Summary struct {
 	Jobs          int64            `json:"-"`
 	Fingerprinted int64            `json:"-"`
 	FullResults   bool             `json:"-"`
+	// AssumeConfirmed is true when exposure candidates were counted as
+	// confirmed by --assume-confirmed for a test or lab run.
+	AssumeConfirmed bool `json:"assume_confirmed"`
 }
 
 // Options controls one scan. Zero timeouts and concurrency are replaced
@@ -80,7 +88,11 @@ type Options struct {
 	ConnectTimeout time.Duration
 	HTTPTimeout    time.Duration
 	Concurrency    int
-	Status         io.Writer
+	// AssumeConfirmed counts every exposure candidate as confirmed. It is
+	// meant for test and lab runs; the headers do not prove that the
+	// security update is missing.
+	AssumeConfirmed bool
+	Status          io.Writer
 	// Live redraws one status line. When nil, Run creates a rewriter for Status.
 	Live *style.Rewriter
 }
@@ -113,8 +125,9 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 		hostN += int64(sp.Count)
 	}
 	summary := Summary{
-		Hosts: hostN,
-		Ports: append([]int(nil), opt.Ports...),
+		Hosts:           hostN,
+		Ports:           append([]int(nil), opt.Ports...),
+		AssumeConfirmed: opt.AssumeConfirmed,
 	}
 	if hostN == 0 || len(opt.Ports) == 0 {
 		summary.FullResults = len(opt.Spans) == 0
@@ -174,7 +187,7 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 		go func() {
 			defer fpWG.Done()
 			for idx := range ready {
-				results[idx] = fingerprintOpen(ctx, jobs[idx], opt.ConnectTimeout, opt.HTTPTimeout)
+				results[idx] = fingerprintOpen(ctx, jobs[idx], opt.ConnectTimeout, opt.HTTPTimeout, opt.AssumeConfirmed)
 				tally(results[idx], &httpN, &iisN, &candN, &iisCVEN, &confN)
 				fingerprinted.Add(1)
 			}
@@ -280,7 +293,7 @@ func runStream(ctx context.Context, opt Options, summary Summary) (Summary, erro
 		go func() {
 			defer fpWG.Done()
 			for j := range ready {
-				res := fingerprintOpen(ctx, j, opt.ConnectTimeout, opt.HTTPTimeout)
+				res := fingerprintOpen(ctx, j, opt.ConnectTimeout, opt.HTTPTimeout, opt.AssumeConfirmed)
 				tally(res, &httpN, &iisN, &candN, &iisCVEN, &confN)
 				if len(res.Exposures) > 0 || res.Confirmed || res.ExploitProbe {
 					mu.Lock()
@@ -399,7 +412,7 @@ func dial(ctx context.Context, j job, timeout time.Duration) EndpointResult {
 	return res
 }
 
-func fingerprintOpen(ctx context.Context, j job, connectTimeout, httpTimeout time.Duration) EndpointResult {
+func fingerprintOpen(ctx context.Context, j job, connectTimeout, httpTimeout time.Duration, assumeConfirmed bool) EndpointResult {
 	res := baseResult(j)
 	res.Open = true
 	if ctx.Err() != nil {
@@ -431,7 +444,20 @@ func fingerprintOpen(ctx context.Context, j job, connectTimeout, httpTimeout tim
 	res.Verdict = assessed.Verdict
 	res.Exposures = assessed.Exposures
 	res.Detail = assessed.Detail
+	applyAssumption(&res, assumeConfirmed)
 	return res
+}
+
+// applyAssumption marks a header exposure as confirmed for test and lab runs.
+// The header detection cannot prove that the update is missing, so the detail
+// says the confirmation is an assumption.
+func applyAssumption(res *EndpointResult, assumeConfirmed bool) {
+	if !assumeConfirmed || len(res.Exposures) == 0 {
+		return
+	}
+	res.Confirmed = true
+	res.AssumedConfirmed = true
+	res.Detail += " --assume-confirmed was set, so this host is counted as confirmed for testing. The response headers still do not prove that the security update is missing."
 }
 
 func baseResult(j job) EndpointResult {

@@ -15,11 +15,11 @@ Scan only systems you are allowed to test.
 | CVE-2026-142748 | Microsoft IIS and ASP.NET Framework are both present | .NET Framework security update from 2026-12-08 |
 | CVE-2026-105519 | Microsoft IIS is identified, with or without ASP.NET Framework | Windows security update from 2026-12-10 |
 
-`Microsoft-HTTPAPI` and ASP.NET Core without IIS are not counted. A count is an exposure candidate. The scanner does not mark a host confirmed.
+`Microsoft-HTTPAPI` and ASP.NET Core without IIS are not counted. A count is an exposure candidate. The scanner does not mark a host confirmed. `--assume-confirmed` is a test-only switch that counts exposure candidates as confirmed; it does not prove that an update is missing.
 
 ## Closing a finding
 
-An exposure candidate means the product was seen. It does not prove the security update is missing. `confirmed` stays 0 because this scanner does not send an exploit request. To be sure, check the update record on that server. The detection file is the list of servers to check.
+An exposure candidate means the product was seen. It does not prove the security update is missing. `confirmed` stays 0 because this scanner does not send an exploit request; only `--assume-confirmed` fills that count, and it marks the result as assumed. To be sure, check the update record on that server. The detection file is the list of servers to check.
 
 Install both updates. One does not replace the other.
 
@@ -108,6 +108,7 @@ IPv4 prefixes are walked instead of stored. Every address in a prefix is scanned
 | `--concurrency` | Workers for the connect pool and for the fingerprint pool. Default 256, maximum 512. |
 | `--json` | Write the machine-readable report to stdout. |
 | `--open-only` | Kept for compatibility. The text report already omits per-port lines. |
+| `--assume-confirmed` | Count every exposure candidate as confirmed. Test and lab runs only; headers do not prove the update is missing. |
 
 Ports 443 and 8443 try HTTPS first. Other ports try HTTP, then HTTPS. Redirects are not followed. Only `GET /` is sent. Connections are direct. TLS certificate checks are disabled because targets are raw IP addresses.
 
@@ -115,7 +116,7 @@ Ports 443 and 8443 try HTTPS first. Other ports try HTTP, then HTTPS. Redirects 
 
 On a terminal, the summary and the progress stay on one line. The line is updated in place.
 
-A finished scan lists only `confirmed` addresses on the line. This scanner does not confirm either finding, so that list stays empty. The line shows separate counts for `CVE-2026-142748` and `CVE-2026-105519`.
+A finished scan lists only `confirmed` addresses on the line. This scanner does not confirm either finding, so that list stays empty unless `--assume-confirmed` is set. With that switch every exposure candidate is listed as `confirmed (assumed)`; the marker keeps the result distinguishable from a real confirmation. The line shows separate counts for `CVE-2026-142748` and `CVE-2026-105519`.
 
 When an exposure candidate is found, its IP, port, CVE ids, and response details are written to `nemesscan-detected-YYYYMMDD-HHMMSS-<pid>.txt`. The absolute path is printed on the next line, under the status line. The file name carries the local timestamp, and the file header repeats it. Those rows are not confirmed findings.
 

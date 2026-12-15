@@ -79,6 +79,10 @@ Ctrl+C stops the scan and keeps exposure candidates found so far.
 Up to 10 stay on the line. More than 10 are written to
 nemesscan-detected-*.txt and the path is printed on the next line.
 Those rows are not confirmed findings.
+--assume-confirmed counts every exposure candidate as confirmed for test or
+lab runs. It is off by default and the line marks those hosts as assumed.
+The headers still do not show whether the updates are installed, so the
+result is an assumption, not proof.
 Use --json for the full per-port records. A walked prefix keeps counts and
 exposure candidates in that report, not every closed port.
 Connections are direct. TLS certificate checks are disabled because targets
@@ -112,6 +116,7 @@ Scan only systems you are allowed to test.
 	concurrency := fs.Int("concurrency", 256, "Workers for connect and for fingerprint (1-512 each)")
 	asJSON := fs.Bool("json", false, "Write a JSON report to stdout")
 	openOnly := fs.Bool("open-only", false, "Accepted for compatibility; the text report already omits per-port lines")
+	assumeConfirmed := fs.Bool("assume-confirmed", false, "Count every exposure candidate as confirmed (test and lab runs only)")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -162,12 +167,13 @@ Scan only systems you are allowed to test.
 		JSON:     *asJSON,
 		OpenOnly: *openOnly,
 		Options: scan.Options{
-			Hosts:          set.Addrs,
-			Spans:          set.Spans,
-			Ports:          ports,
-			ConnectTimeout: connectTimeout,
-			HTTPTimeout:    httpTimeout,
-			Concurrency:    *concurrency,
+			Hosts:           set.Addrs,
+			Spans:           set.Spans,
+			Ports:           ports,
+			ConnectTimeout:  connectTimeout,
+			HTTPTimeout:     httpTimeout,
+			Concurrency:     *concurrency,
+			AssumeConfirmed: *assumeConfirmed,
 		},
 	}, nil
 }
