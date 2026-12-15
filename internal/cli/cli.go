@@ -70,12 +70,15 @@ is scanned. IPv4 prefixes are walked without storing every address.
 The default ports are 80, 443, and 8080. --port replaces that list.
 Connect and fingerprint run at the same time. --concurrency is the worker
 count for each of those pools (default 256). Counts and progress stay on
-one line while the scan runs. That line lists confirmed hosts. When more
-than 10 hosts are confirmed, the list is written to
+one line while the scan runs. Exposure candidates are written, with IP
+details, to nemesscan-detected-YYYYMMDD-HHMMSS-<pid>.txt and the next line
+shows that path. Those rows are not confirmed findings. The line lists confirmed
+hosts. When more than 10 hosts are confirmed, the list is written to
 nemesscan-affected-*.txt and the line shows the file path.
 Ctrl+C stops the scan and keeps exposure candidates found so far.
 Up to 10 stay on the line. More than 10 are written to
-nemesscan-detected-*.txt. Those rows are not confirmed findings.
+nemesscan-detected-*.txt and the path is printed on the next line.
+Those rows are not confirmed findings.
 Use --json for the full per-port records. A walked prefix keeps counts and
 exposure candidates in that report, not every closed port.
 Connections are direct. TLS certificate checks are disabled because targets

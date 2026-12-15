@@ -42,36 +42,49 @@ func run(args []string) int {
 	cfg.Options.Live = live
 	summary, err := scan.Run(ctx, cfg.Options)
 	cancelled := errors.Is(err, context.Canceled)
-	var listFile string
+	var detectedFile, affectedFile string
 	var fileErr error
 	if cancelled {
 		// Keep every exposure candidate found before the stop.
 		// More than 10 go to a file; the rest stay on the status line.
-		listFile, fileErr = report.WriteDetectedFile(".", summary)
+		detectedFile, fileErr = report.WriteDetectedFile(".", summary)
 	} else {
-		listFile, fileErr = report.WriteAffectedFile(".", summary)
+		detectedFile, fileErr = report.WriteDetectionReport(".", summary)
+		if fileErr == nil {
+			affectedFile, fileErr = report.WriteAffectedFile(".", summary)
+		}
 	}
 	// A terminal keeps information and progress on one line. A pipe still
 	// receives that line on stdout. JSON stays on stdout either way.
 	interactive := live.Terminal() && style.Terminal(os.Stdout)
-	lineFor := report.StatusLine
-	if cancelled {
-		lineFor = report.CancelLine
+	line := func(w *os.File) string {
+		if cancelled {
+			return report.CancelLine(w, summary, detectedFile)
+		}
+		return report.FinishLine(w, summary, affectedFile)
+	}
+	writeLines := func(w *os.File) {
+		fmt.Fprintln(w, line(w))
+		if detectedFile != "" {
+			fmt.Fprintln(w, report.DetectionFileLine(w, detectedFile))
+		}
 	}
 	if live.Terminal() {
-		live.Finish(lineFor(os.Stderr, summary, listFile))
+		live.Finish(line(os.Stderr))
+		if detectedFile != "" {
+			fmt.Fprintln(os.Stderr, report.DetectionFileLine(os.Stderr, detectedFile))
+		}
 	}
 	var writeErr error
 	if cfg.JSON {
-		detectedFile := ""
-		affectedFile := listFile
+		jsonDetected := detectedFile
+		jsonAffected := affectedFile
 		if cancelled {
-			detectedFile = listFile
-			affectedFile = ""
+			jsonAffected = ""
 		}
-		writeErr = report.WriteJSON(os.Stdout, summary, affectedFile, detectedFile)
+		writeErr = report.WriteJSON(os.Stdout, summary, jsonAffected, jsonDetected)
 	} else if !interactive {
-		fmt.Fprintln(os.Stdout, lineFor(os.Stdout, summary, listFile))
+		writeLines(os.Stdout)
 	}
 	if writeErr != nil {
 		fmt.Fprintln(os.Stderr, "error:", writeErr)

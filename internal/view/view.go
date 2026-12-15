@@ -51,13 +51,6 @@ func Line(p style.Painter, s Snapshot) string {
 		b.WriteString("  ")
 		b.WriteString(p.Warn("cancelled"))
 	}
-	if s.DetectedFile != "" {
-		b.WriteString("  ")
-		b.WriteString(p.Dim("file"))
-		b.WriteByte(' ')
-		b.WriteString(p.Warn(s.DetectedFile))
-		return b.String()
-	}
 	for _, addr := range s.DetectedAddrs {
 		b.WriteString("  ")
 		b.WriteString(p.Warn(addr))

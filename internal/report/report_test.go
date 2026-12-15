@@ -280,9 +280,99 @@ func TestCancelListsDetections(t *testing.T) {
 		t.Fatalf("detection file was marked confirmed:\n%s", text)
 	}
 	got := CancelLine(&bytes.Buffer{}, many, path)
-	if strings.Count(got, "\n") != 0 || !strings.Contains(got, path) || strings.Contains(got, "192.0.2.11:80") {
-		t.Fatalf("long detection list:\n%s", got)
+	fileLine := DetectionFileLine(&bytes.Buffer{}, path)
+	if strings.Count(got, "\n") != 0 || strings.Contains(got, path) || strings.Contains(got, "192.0.2.11:80") {
+		t.Fatalf("long detection list stayed on the status line:\n%s", got)
 	}
+	if strings.Count(fileLine, "\n") != 0 || !strings.Contains(fileLine, path) || !strings.HasPrefix(fileLine, "file ") {
+		t.Fatalf("detection path line:\n%s", fileLine)
+	}
+}
+
+func TestDetectionReportWritesIPDetails(t *testing.T) {
+	summary := scan.Summary{
+		Results: []scan.EndpointResult{
+			{
+				IP: "192.0.2.10", Port: 80, Open: false,
+				Verdict: scan.VerdictClosed,
+			},
+			{
+				IP: "192.0.2.10", Port: 443, Scheme: "https", Status: 200,
+				Server:    "Microsoft-IIS/10.0",
+				Stack:     "Microsoft IIS/10.0 + ASP.NET Framework 4.0.30319",
+				Markers:   []string{"Server=Microsoft-IIS/10.0", "X-AspNet-Version=4.0.30319"},
+				Exposures: []string{fingerprint.CVEFramework, fingerprint.CVEIISPath},
+				Detail:    "not confirmed",
+			},
+		},
+	}
+	dir := t.TempDir()
+	path, err := WriteDetectionReport(dir, summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Base(path)
+	prefix := "nemesscan-detected-"
+	if path == "" || !filepath.IsAbs(path) || !strings.HasPrefix(base, prefix) || len(base) < len(prefix)+16 {
+		t.Fatalf("path: %q", path)
+	}
+	stamp := base[len(prefix) : len(prefix)+15]
+	if stamp[8] != '-' || !digits(stamp[:8]) || !digits(stamp[9:]) {
+		t.Fatalf("timestamp %q in %s", stamp, base)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	for _, want := range []string{
+		"# written: ",
+		"not confirmed",
+		"192.0.2.10:443  exposure_candidate  CVE-2026-142748,CVE-2026-105519",
+		"  scheme: https",
+		"  status: 200",
+		"  server: Microsoft-IIS/10.0",
+		"  stack: Microsoft IIS/10.0 + ASP.NET Framework 4.0.30319",
+		"  markers: Server=Microsoft-IIS/10.0; X-AspNet-Version=4.0.30319",
+		"  detail: not confirmed",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("report missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "192.0.2.10:80") || strings.Contains(text, "# CVE-2026-142748 confirmed findings") {
+		t.Fatalf("report listed a non-detection or a confirmed header:\n%s", text)
+	}
+
+	var line bytes.Buffer
+	got := FinishLine(&line, summary, "")
+	fileLine := DetectionFileLine(&line, path)
+	if strings.Count(got, "\n") != 0 || strings.Contains(got, path) || strings.Contains(got, "192.0.2.10:443") {
+		t.Fatalf("status line should not list the detection file:\n%s", got)
+	}
+	if strings.Count(fileLine, "\n") != 0 || !strings.Contains(fileLine, path) || !strings.HasPrefix(fileLine, "file ") {
+		t.Fatalf("detection path should be its own line:\n%s", fileLine)
+	}
+
+	empty, err := WriteDetectionReport(dir, scan.Summary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty != "" {
+		t.Fatalf("empty detection created %s", empty)
+	}
+}
+
+func digits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func itoa(n int) string {

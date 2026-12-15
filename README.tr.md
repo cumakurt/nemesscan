@@ -17,6 +17,23 @@ Yalnızca izin verilen sistemleri tarayın.
 
 `Microsoft-HTTPAPI` ve IIS’siz ASP.NET Core sayılmaz. Sayım bir exposure candidate kaydıdır. Tarayıcı bir konağı kesin onaylamaz.
 
+## Bulguyu kapatma
+
+Exposure candidate, ürünün görüldüğü anlamına gelir. Güvenlik güncellemesinin eksik olduğunu kanıtlamaz. Bu tarayıcı istismar isteği göndermediği için `confirmed` 0 kalır. Emin olmak için o sunucunun güncelleme kaydına bakın. Tespit dosyası, kontrol edilecek sunucuların listesidir.
+
+İki güncelleme de kurulur. Biri diğerinin yerine geçmez.
+
+1. CVE-2026-142748 için, ASP.NET Framework barındıran her sunucuya 2026-12-08 .NET Framework güvenlik güncellemesini kurun. Paket Windows sürümüne göre değişir. [Microsoft Security Update Guide](https://msrc.microsoft.com/update-guide/en-US/vulnerability/CVE-2026-142748) kaydından seçin.
+2. CVE-2026-105519 için, IIS tanınan her sunucuya 2026-12-10 Windows güvenlik güncellemesini kurun. Bu Windows güncellemesi .NET Framework güncellemesini içermez. Sürüme ait paket [CVE-2026-105519 Security Update Guide kaydındadır](https://msrc.microsoft.com/update-guide/en-US/vulnerability/CVE-2026-105519).
+3. Güncellemeler kurulduktan sonra sunucunun kendisini yeniden başlatın. Yalnızca IIS’i veya uygulama havuzunu yeniden başlatmak güncellemeyi tamamlamaz. İkisi de kurulduysa tek yeniden başlatma ikisini de kapsar.
+4. O sunucuda paketlerin kurulu olduğunu ve yeniden başlatmanın bittiğini doğrulayın. Windows Update geçmişini, Microsoft’un yüklü .NET Framework güncellemelerini listeleme yönergesini veya Microsoft Defender Vulnerability Management aracını kullanın. `X-AspNet-Version` ve `Server` başlığı yama seviyesi değildir.
+
+Önce internete açık IIS sunucularını ve hassas uygulama barındıran sunucuları kapatın. Microsoft’un dağıtım notları [CVE-2026-105519 müşteri rehberinde](https://www.microsoft.com/en-us/msrc/blog/2026/12/customer-guidance-for-the-out-of-band-iis-security-update-cve-2026-105519) ve [iki kayıt için Defender rehberinde](https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/) vardır.
+
+Bu iki kayıt, ilgili güncellemeler kuruluysa ve kurulumdan sonra yeniden başlatma tamamlandıysa kapanmıştır. Güncellemelerden biri yoksa veya sunucu kurulumdan sonra yeniden başlamadıysa açık kabul edin.
+
+Klasik ASP.NET sunucusunun ele geçirilmiş olabileceğinden şüpheleniliyorsa, güncelleme çalınmış bir makine anahtarıyla kazanılmış erişimi kaldırmaz. Bu anahtarları değiştirmek için Microsoft’un yönergesini izleyin.
+
 ## Geliştirici
 
 Cuma KURT <cumakurt@gmail.com>
@@ -98,12 +115,14 @@ IPv4 önekleri bellekte tek tek açılmaz. Adresler taranırken sırayla dolaş�
 
 Terminalde özet ve ilerleme aynı satırda güncellenir. Satır aşağı akmaz.
 
-Normal bitişte listelenen adresler yalnızca `confirmed` kayıtlardır. Bu tarayıcı iki bulgu için de kesin onay üretmez, bu yüzden o liste boş kalır. Satırda `CVE-2026-142748` ve `CVE-2026-105519` sayıları ayrı görünür.
+Normal bitişte satırda listelenen adresler yalnızca `confirmed` kayıtlardır. Bu tarayıcı iki bulgu için de kesin onay üretmez, bu yüzden o liste boş kalır. Satırda `CVE-2026-142748` ve `CVE-2026-105519` sayıları ayrı görünür.
+
+Bir exposure candidate bulunursa IP, port, CVE kimlikleri ve yanıt ayrıntıları `nemesscan-detected-YYYYMMDD-HHMMSS-<pid>.txt` dosyasına yazılır. Mutlak yol, durum satırının altındaki satırda yazılır. Dosya adındaki damga yerel zamandır ve dosya başlığında da tekrarlanır. Bu satırlar kesin bulgu değildir.
 
 Ctrl+C taramayı durdurur. O ana kadar bulunan exposure candidate kayıtları saklanır. Her adres `exposure_candidate` ve eşleşen CVE kimlikleriyle yazılır; örnek: `CVE-2026-142748,CVE-2026-105519`.
 
 - 10 veya daha az kayıt aynı satırda yazılır.
-- 10’dan fazla kayıt `nemesscan-detected-*.txt` dosyasına yazılır ve satırda dosya yolu kalır.
+- 10’dan fazla kayıt `nemesscan-detected-*.txt` dosyasına yazılır ve yol alt satırda yazılır.
 
 Bu dosya onaylanmış zafiyet listesi değildir. Kesin onay 10’dan fazla olursa, o liste `nemesscan-affected-*.txt` dosyasına yazılır.
 

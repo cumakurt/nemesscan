@@ -17,6 +17,23 @@ Scan only systems you are allowed to test.
 
 `Microsoft-HTTPAPI` and ASP.NET Core without IIS are not counted. A count is an exposure candidate. The scanner does not mark a host confirmed.
 
+## Closing a finding
+
+An exposure candidate means the product was seen. It does not prove the security update is missing. `confirmed` stays 0 because this scanner does not send an exploit request. To be sure, check the update record on that server. The detection file is the list of servers to check.
+
+Install both updates. One does not replace the other.
+
+1. For CVE-2026-142748, install the .NET Framework security update from 2026-12-08 on each server that hosts ASP.NET Framework. The package depends on the Windows version. Look it up in the [Microsoft Security Update Guide](https://msrc.microsoft.com/update-guide/en-US/vulnerability/CVE-2026-142748).
+2. For CVE-2026-105519, install the Windows security update from 2026-12-10 on every identified IIS server. That Windows update does not include the .NET Framework update. The package for each Windows version is in the [Security Update Guide entry for CVE-2026-105519](https://msrc.microsoft.com/update-guide/en-US/vulnerability/CVE-2026-105519).
+3. Restart the server after the updates are installed. Restarting IIS or recycling an application pool does not finish the update. If both updates are installed first, one restart covers both.
+4. On that server, confirm the packages are installed and the restart completed. Use Windows Update history, Microsoft's guidance for listing installed .NET Framework updates, or Microsoft Defender Vulnerability Management. `X-AspNet-Version` and the `Server` header are not patch levels.
+
+Start with internet-facing IIS servers and servers that host sensitive applications. Microsoft's deployment notes are in the [customer guidance for CVE-2026-105519](https://www.microsoft.com/en-us/msrc/blog/2026/12/customer-guidance-for-the-out-of-band-iis-security-update-cve-2026-105519) and the [Defender guidance for both CVEs](https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/).
+
+A server is closed for these two CVEs when both applicable updates are installed and the restart has completed. If either update is missing, or the server has not restarted since the install, treat it as still exposed.
+
+If a classic ASP.NET server may already have been compromised, the update does not remove access gained with a stolen machine key. Follow Microsoft's guidance for replacing those keys.
+
 ## Developer
 
 Cuma KURT <cumakurt@gmail.com>
@@ -98,12 +115,14 @@ Ports 443 and 8443 try HTTPS first. Other ports try HTTP, then HTTPS. Redirects 
 
 On a terminal, the summary and the progress stay on one line. The line is updated in place.
 
-A finished scan lists only `confirmed` addresses. This scanner does not confirm either finding, so that list stays empty. The line shows separate counts for `CVE-2026-142748` and `CVE-2026-105519`.
+A finished scan lists only `confirmed` addresses on the line. This scanner does not confirm either finding, so that list stays empty. The line shows separate counts for `CVE-2026-142748` and `CVE-2026-105519`.
+
+When an exposure candidate is found, its IP, port, CVE ids, and response details are written to `nemesscan-detected-YYYYMMDD-HHMMSS-<pid>.txt`. The absolute path is printed on the next line, under the status line. The file name carries the local timestamp, and the file header repeats it. Those rows are not confirmed findings.
 
 Ctrl+C stops the scan and keeps exposure candidates found so far. Each kept address is labeled `exposure_candidate` and the CVE ids that matched, for example `CVE-2026-142748,CVE-2026-105519`.
 
 - Up to 10 addresses stay on the line.
-- More than 10 are written to `nemesscan-detected-*.txt`, and the line shows that path.
+- More than 10 are written to `nemesscan-detected-*.txt`, and the path is printed on the next line.
 
 That file is not a list of confirmed findings. If more than 10 hosts were confirmed, that separate list is written to `nemesscan-affected-*.txt`.
 

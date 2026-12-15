@@ -61,9 +61,7 @@ func CancelLine(w io.Writer, summary scan.Summary, detectedFile string) string {
 	snap.Cancelled = true
 	snap.ConfirmedAddrs = nil
 	snap.AffectedFile = ""
-	if detectedFile != "" {
-		snap.DetectedFile = detectedFile
-	} else {
+	if detectedFile == "" {
 		snap.DetectedAddrs = detectedHosts(summary)
 	}
 	return view.Line(style.For(w), snap)
@@ -75,6 +73,22 @@ func render(w io.Writer, p style.Painter, summary scan.Summary, affectedFile str
 
 func renderLine(p style.Painter, summary scan.Summary, affectedFile string) string {
 	return view.Line(p, snapshot(summary, affectedFile))
+}
+
+// FinishLine is the status line after a completed scan.
+// affectedFile is the confirmed list when that list was written to disk.
+// The detection file path is printed on the following line.
+func FinishLine(w io.Writer, summary scan.Summary, affectedFile string) string {
+	return view.Line(style.For(w), snapshot(summary, affectedFile))
+}
+
+// DetectionFileLine is the line under the status that names the detection file.
+func DetectionFileLine(w io.Writer, path string) string {
+	if path == "" {
+		return ""
+	}
+	p := style.For(w)
+	return p.Dim("file") + " " + p.Warn(path)
 }
 
 func snapshot(summary scan.Summary, affectedFile string) view.Snapshot {
@@ -199,6 +213,89 @@ func WriteAffectedFile(dir string, summary scan.Summary) (string, error) {
 		return path, nil
 	}
 	return abs, nil
+}
+
+// WriteDetectionReport saves every exposure candidate with IP details.
+// The file name contains the local timestamp. The returned path is absolute.
+// An empty path means nothing was detected.
+func WriteDetectionReport(dir string, summary scan.Summary) (string, error) {
+	records := detectionRecords(summary)
+	if len(records) == 0 {
+		return "", nil
+	}
+	if dir == "" {
+		dir = "."
+	}
+	written := time.Now()
+	name := fmt.Sprintf("nemesscan-detected-%s-%d.txt", written.Format("20060102-150405"), os.Getpid())
+	path := filepath.Join(dir, name)
+	f, err := os.Create(path)
+	if err != nil {
+		return "", fmt.Errorf("create detection report: %w", err)
+	}
+	fail := func(err error) (string, error) {
+		f.Close()
+		return "", fmt.Errorf("write detection report: %w", err)
+	}
+	header := []string{
+		"# CVE-2026-142748 and CVE-2026-105519 exposure candidates",
+		"# These are not confirmed findings.",
+		"# written: " + written.Format(time.RFC3339),
+	}
+	for _, line := range header {
+		if _, err := fmt.Fprintln(f, line); err != nil {
+			return fail(err)
+		}
+	}
+	for _, rec := range records {
+		if _, err := fmt.Fprintln(f); err != nil {
+			return fail(err)
+		}
+		for _, line := range rec {
+			if _, err := fmt.Fprintln(f, line); err != nil {
+				return fail(err)
+			}
+		}
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("write detection report: %w", err)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path, nil
+	}
+	return abs, nil
+}
+
+func detectionRecords(summary scan.Summary) [][]string {
+	records := make([][]string, 0)
+	for _, res := range summary.Results {
+		ids := exposureIDs(res)
+		if len(ids) == 0 {
+			continue
+		}
+		lines := []string{net.JoinHostPort(res.IP, strconv.Itoa(res.Port)) + "  exposure_candidate  " + strings.Join(ids, ",")}
+		if res.Scheme != "" {
+			lines = append(lines, "  scheme: "+res.Scheme)
+		}
+		if res.Status != 0 {
+			lines = append(lines, "  status: "+strconv.Itoa(res.Status))
+		}
+		if res.Server != "" {
+			lines = append(lines, "  server: "+res.Server)
+		}
+		if res.Stack != "" {
+			lines = append(lines, "  stack: "+res.Stack)
+		}
+		if len(res.Markers) > 0 {
+			lines = append(lines, "  markers: "+strings.Join(res.Markers, "; "))
+		}
+		if res.Detail != "" {
+			lines = append(lines, "  detail: "+res.Detail)
+		}
+		records = append(records, lines)
+	}
+	return records
 }
 
 // WriteDetectedFile saves exposure candidates when Ctrl+C leaves more than 10.
