@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"nemesscan/internal/fingerprint"
+	"nemesscan/internal/poc"
 	"nemesscan/internal/targets"
 )
 
@@ -402,4 +403,105 @@ func portOf(t *testing.T, raw string) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// exploitFake answers the fingerprint on "/" and, when pocEnabled, the two
+// verification requests with a complete whoami read-back.
+func exploitFake(t *testing.T, pocEnabled bool) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Server", "Microsoft-IIS/10.0")
+			w.Header().Set("X-AspNet-Version", "4.0.30319")
+			w.Header().Set("X-Powered-By", "ASP.NET")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if !pocEnabled {
+			t.Errorf("verification request reached a host without --poc: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("X-C") != "" {
+			// The compile step throws after the shared constructor ran.
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("iis apppool\\defaultapppool\r\n" + poc.EndMarker + "\r\n"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestRunPocMarksOnlyVerifiedHosts(t *testing.T) {
+	verifiable := exploitFake(t, true)
+	// patched still looks like IIS with ASP.NET Framework, but the
+	// verification path does not exist, so it must stay out of affected.
+	patched := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Server", "Microsoft-IIS/10.0")
+			w.Header().Set("X-AspNet-Version", "4.0.30319")
+			w.Header().Set("X-Powered-By", "ASP.NET")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(patched.Close)
+
+	summary, err := Run(context.Background(), Options{
+		Hosts:          []netip.Addr{netip.MustParseAddr("127.0.0.1")},
+		Ports:          []int{portOf(t, verifiable.URL), portOf(t, patched.URL)},
+		ConnectTimeout: 300 * time.Millisecond,
+		HTTPTimeout:    2 * time.Second,
+		Concurrency:    2,
+		Poc:            true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !summary.Poc || summary.Counts.Affected != 1 || summary.Counts.Candidates != 2 {
+		t.Fatalf("counts: %+v poc=%v", summary.Counts, summary.Poc)
+	}
+	byPort := map[int]EndpointResult{}
+	for _, res := range summary.Results {
+		byPort[res.Port] = res
+	}
+	hit := byPort[portOf(t, verifiable.URL)]
+	if !hit.Affected || hit.PocStatus != "verified" || hit.PocOutput != "iis apppool\\defaultapppool" {
+		t.Fatalf("verified host: %+v", hit)
+	}
+	if !hit.ExploitProbe {
+		t.Fatalf("the verification request must be marked: %+v", hit)
+	}
+	miss := byPort[portOf(t, patched.URL)]
+	if miss.Affected || miss.PocStatus != "failed" || miss.PocOutput != "" {
+		t.Fatalf("unverified host: %+v", miss)
+	}
+	if miss.Detail == "" {
+		t.Fatal("a failed verification should keep its diagnosis")
+	}
+}
+
+func TestRunWithoutPocSendsNoVerification(t *testing.T) {
+	srv := exploitFake(t, false)
+	summary, err := Run(context.Background(), Options{
+		Hosts:          []netip.Addr{netip.MustParseAddr("127.0.0.1")},
+		Ports:          []int{portOf(t, srv.URL)},
+		ConnectTimeout: 300 * time.Millisecond,
+		HTTPTimeout:    time.Second,
+		Concurrency:    1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Poc || summary.Counts.Affected != 0 {
+		t.Fatalf("counts: %+v poc=%v", summary.Counts, summary.Poc)
+	}
+	for _, res := range summary.Results {
+		if res.Affected || res.PocStatus != "" || res.ExploitProbe {
+			t.Fatalf("a plain scan ran a verification: %+v", res)
+		}
+	}
 }

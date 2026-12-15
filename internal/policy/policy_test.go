@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// forbidden marks exploit-only material that must not be reimplemented here.
+// forbidden marks exploit-only material that must not leave internal/poc.
 var forbidden = []string{
 	"NEMESIIS",
 	"Shared Sub New",
@@ -20,6 +20,10 @@ var forbidden = []string{
 	"winsxs",
 	"WinSxS",
 }
+
+// pocDir is the only package allowed to carry the request chain. It is the
+// opt-in --poc verification, and it must stay a fixed whoami check.
+const pocDir = "internal/poc"
 
 func TestGoSourcesDoNotContainExploitMarkers(t *testing.T) {
 	root := moduleRoot(t)
@@ -37,6 +41,10 @@ func TestGoSourcesDoNotContainExploitMarkers(t *testing.T) {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "policy_test.go") {
 			return nil
 		}
+		rel, _ := filepath.Rel(root, path)
+		if isPocPath(rel) {
+			return nil
+		}
 		body, err := os.ReadFile(path)
 		if err != nil {
 			return err
@@ -44,7 +52,6 @@ func TestGoSourcesDoNotContainExploitMarkers(t *testing.T) {
 		text := string(body)
 		for _, needle := range forbidden {
 			if strings.Contains(text, needle) {
-				rel, _ := filepath.Rel(root, path)
 				t.Errorf("%s contains exploit marker %q", rel, needle)
 			}
 		}
@@ -52,6 +59,56 @@ func TestGoSourcesDoNotContainExploitMarkers(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func isPocPath(rel string) bool {
+	rel = filepath.ToSlash(rel)
+	return rel == pocDir || strings.HasPrefix(rel, pocDir+"/")
+}
+
+// TestPocPackageRunsOnlyTheFixedCommand keeps the verification from growing
+// into a general command runner: no local execution, no operator-supplied
+// command, and no --cmd flag.
+func TestPocPackageRunsOnlyTheFixedCommand(t *testing.T) {
+	root := moduleRoot(t)
+	pocFiles, err := filepath.Glob(filepath.Join(root, pocDir, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pocFiles) == 0 {
+		t.Fatalf("no Go files under %s", pocDir)
+	}
+	for _, path := range pocFiles {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(body)
+		rel, _ := filepath.Rel(root, path)
+		if strings.Contains(text, `"os/exec"`) {
+			t.Errorf("%s must not execute anything on the scanning host", rel)
+		}
+		if strings.Contains(text, "exec.Command") {
+			t.Errorf("%s must not build local commands", rel)
+		}
+	}
+	pocSource, err := os.ReadFile(filepath.Join(root, pocDir, "poc.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(pocSource), `VerifiedCommand = "whoami"`) {
+		t.Error("the poc package must run the fixed whoami command")
+	}
+
+	cliSource, err := os.ReadFile(filepath.Join(root, "internal", "cli", "cli.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{`"cmd"`, `"command"`, `"exec"`} {
+		if strings.Contains(string(cliSource), "fs.String("+flag) {
+			t.Errorf("cli registers a %s flag; the poc command must stay fixed", flag)
+		}
 	}
 }
 

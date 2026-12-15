@@ -8,6 +8,13 @@ import (
 	"nemesscan/internal/style"
 )
 
+// AffectedHost is one host whose whoami verification succeeded.
+type AffectedHost struct {
+	Addr string
+	// Output is the account name whoami printed on the target.
+	Output string
+}
+
 // Snapshot is one moment of a scan, including the finished summary.
 type Snapshot struct {
 	Hosts           int64
@@ -22,9 +29,13 @@ type Snapshot struct {
 	Candidates      int64
 	CVE105519       int64
 	Confirmed       int64
-	Affected        int64
-	ConfirmedAddrs  []string
-	AffectedFile    string
+	// Poc enables the affected field and list. Without it the report has no
+	// affected value at all.
+	Poc            bool
+	Affected       int64
+	AffectedAddrs  []AffectedHost
+	ConfirmedAddrs []string
+	AffectedFile   string
 	// AssumeConfirmed labels confirmed counts as assumptions from
 	// --assume-confirmed.
 	AssumeConfirmed bool
@@ -49,7 +60,9 @@ func Line(p style.Painter, s Snapshot) string {
 	field(&b, p, "CVE-2026-142748", p.Hot(s.Candidates, p.Warn))
 	field(&b, p, "CVE-2026-105519", p.Hot(s.CVE105519, p.Warn))
 	field(&b, p, "confirmed", p.Hot(s.Confirmed, p.Critical))
-	field(&b, p, "affected", p.Hot(s.Affected, p.Critical))
+	if s.Poc {
+		field(&b, p, "affected", p.Hot(s.Affected, p.Critical))
+	}
 	if s.Cancelled {
 		b.WriteString("  ")
 		b.WriteString(p.Warn("cancelled"))
@@ -63,7 +76,17 @@ func Line(p style.Painter, s Snapshot) string {
 		b.WriteString(p.Dim("file"))
 		b.WriteByte(' ')
 		b.WriteString(p.Critical(s.AffectedFile))
-		return b.String()
+	} else if s.Poc {
+		for _, host := range s.AffectedAddrs {
+			b.WriteString("  ")
+			b.WriteString(p.Critical(host.Addr))
+			b.WriteByte(' ')
+			b.WriteString(p.Critical("affected"))
+			if host.Output != "" {
+				b.WriteString(p.Dim(" whoami="))
+				b.WriteString(host.Output)
+			}
+		}
 	}
 	for _, addr := range s.ConfirmedAddrs {
 		b.WriteString("  ")

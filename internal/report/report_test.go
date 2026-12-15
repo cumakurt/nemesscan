@@ -39,7 +39,7 @@ func TestTextAndJSONDoNotConfirmTheFinding(t *testing.T) {
 	var text bytes.Buffer
 	WriteText(&text, summary, "")
 	got := text.String()
-	for _, want := range []string{"nemesscan", "CVE-2026-142748", "CVE-2026-105519", "hosts", "80,443", "confirmed", "affected", "connect ", "fingerprint "} {
+	for _, want := range []string{"nemesscan", "CVE-2026-142748", "CVE-2026-105519", "hosts", "80,443", "confirmed", "connect ", "fingerprint "} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("text report missing %q:\n%s", want, got)
 		}
@@ -47,7 +47,7 @@ func TestTextAndJSONDoNotConfirmTheFinding(t *testing.T) {
 	if strings.Count(got, "\n") != 1 || strings.Contains(got, "\r") {
 		t.Fatalf("text report should be one line: %q", got)
 	}
-	for _, noise := range []string{"closed", "Microsoft IIS", "possible, not confirmed", "192.0.2.10", "affected file", "VULNERABLE", "\x1b["} {
+	for _, noise := range []string{"closed", "Microsoft IIS", "possible, not confirmed", "192.0.2.10", "affected", "VULNERABLE", "\x1b["} {
 		if strings.Contains(got, noise) {
 			t.Fatalf("text report contains %q:\n%s", noise, got)
 		}
@@ -75,6 +75,7 @@ func TestTextAndJSONDoNotConfirmTheFinding(t *testing.T) {
 	}
 	var doc struct {
 		ExploitProbe bool     `json:"exploit_probe"`
+		Poc          bool     `json:"poc"`
 		CVE          string   `json:"cve"`
 		CVEs         []string `json:"cves"`
 		Counts       struct {
@@ -90,14 +91,18 @@ func TestTextAndJSONDoNotConfirmTheFinding(t *testing.T) {
 	if err := json.Unmarshal(raw.Bytes(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if doc.ExploitProbe || doc.CVE != cve || doc.Counts.Confirmed != 0 || len(doc.CVEs) != 2 || doc.CVEs[0] != fingerprint.CVEFramework || doc.CVEs[1] != fingerprint.CVEIISPath {
+	if doc.ExploitProbe || doc.Poc || doc.CVE != cve || doc.Counts.Confirmed != 0 || len(doc.CVEs) != 2 || doc.CVEs[0] != fingerprint.CVEFramework || doc.CVEs[1] != fingerprint.CVEIISPath {
 		t.Fatalf("document: %+v", doc)
 	}
 	if len(doc.Results) != 2 || doc.Results[1].Confirmed || doc.Results[1].ExploitProbe || doc.Results[1].Verdict != fingerprint.VerdictCandidate {
 		t.Fatalf("results: %+v", doc.Results)
 	}
 	if len(doc.Affected) != 0 {
-		t.Fatalf("unconfirmed host listed as affected: %+v", doc.Affected)
+		t.Fatalf("a scan without --poc listed an affected host: %+v", doc.Affected)
+	}
+	// The affected key must be absent, not merely empty.
+	if strings.Contains(raw.String(), `"affected"`) {
+		t.Fatalf("a scan without --poc wrote an affected key:\n%s", raw.String())
 	}
 }
 
@@ -132,8 +137,13 @@ func TestAssumeConfirmedIsMarkedInEveryReport(t *testing.T) {
 	if err := json.Unmarshal(raw.Bytes(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if !doc.AssumeConfirmed || len(doc.Affected) != 1 || !strings.Contains(doc.Affected[0], "confirmed (assumed)") {
+	if !doc.AssumeConfirmed {
 		t.Fatalf("document: %+v", doc)
+	}
+	// --assume-confirmed fills confirmed, never affected: affected is reserved
+	// for the --poc verification.
+	if len(doc.Affected) != 0 {
+		t.Fatalf("an assumed host was listed as affected: %+v", doc.Affected)
 	}
 	if len(doc.Results) != 1 || !doc.Results[0].AssumedConfirmed {
 		t.Fatalf("results: %+v", doc.Results)
@@ -150,19 +160,8 @@ func TestAssumeConfirmedIsMarkedInEveryReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if path == "" {
-		t.Fatal("affected file was not written")
-	}
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := string(body)
-	if !strings.Contains(got, "assumed by --assume-confirmed") {
-		t.Fatalf("affected header did not mark the assumption:\n%s", got)
-	}
-	if !strings.Contains(got, "192.0.2.1:80  confirmed (assumed)") {
-		t.Fatalf("affected line did not mark the assumption:\n%s", got)
+	if path != "" {
+		t.Fatalf("assumed hosts were written to the affected file %s", path)
 	}
 
 	detected, err := WriteDetectionReport(t.TempDir(), summary)
@@ -196,7 +195,7 @@ func TestAssumeConfirmedIsMarkedInEveryReport(t *testing.T) {
 
 func TestAffectedFileWhenListExceedsTen(t *testing.T) {
 	unconfirmed := scan.Summary{Results: make([]scan.EndpointResult, 0, 11)}
-	summary := scan.Summary{Results: make([]scan.EndpointResult, 0, 11)}
+	summary := scan.Summary{Poc: true, Counts: scan.Counts{Affected: 11}, Results: make([]scan.EndpointResult, 0, 11)}
 	for i := 0; i < 11; i++ {
 		base := scan.EndpointResult{
 			IP:      "192.0.2." + itoa(i+1),
@@ -205,7 +204,9 @@ func TestAffectedFileWhenListExceedsTen(t *testing.T) {
 			Verdict: fingerprint.VerdictCandidate,
 		}
 		unconfirmed.Results = append(unconfirmed.Results, base)
-		base.Confirmed = true
+		base.Affected = true
+		base.PocStatus = "verified"
+		base.PocOutput = "iis apppool\\defaultapppool"
 		summary.Results = append(summary.Results, base)
 	}
 	dir := t.TempDir()
@@ -214,7 +215,7 @@ func TestAffectedFileWhenListExceedsTen(t *testing.T) {
 		t.Fatal(err)
 	}
 	if skipped != "" {
-		t.Fatalf("unconfirmed hosts were written to %s", skipped)
+		t.Fatalf("hosts without a poc verification were written to %s", skipped)
 	}
 	path, err := WriteAffectedFile(dir, summary)
 	if err != nil {
@@ -228,11 +229,11 @@ func TestAffectedFileWhenListExceedsTen(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(body)
-	if !strings.Contains(text, "confirmed findings") {
+	if !strings.Contains(text, "verified by the whoami check") {
 		t.Fatalf("file header missing:\n%s", text)
 	}
 	for i := 1; i <= 11; i++ {
-		line := "192.0.2." + itoa(i) + ":80  confirmed"
+		line := "192.0.2." + itoa(i) + ":80  affected  whoami=iis apppool\\defaultapppool"
 		if !strings.Contains(text, line) {
 			t.Fatalf("file missing %s\n%s", line, text)
 		}
@@ -480,4 +481,95 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b[i:])
+}
+
+func TestPocVerificationFillsAffected(t *testing.T) {
+	summary := scan.Summary{
+		Poc:    true,
+		Hosts:  1,
+		Ports:  []int{80},
+		Counts: scan.Counts{Open: 1, HTTP: 1, IIS: 1, Candidates: 1, CVE105519: 1, Affected: 1},
+		Results: []scan.EndpointResult{{
+			IP: "192.0.2.10", Port: 80, Open: true, Scheme: "http", Status: 200,
+			Server: "Microsoft-IIS/10.0", IIS: true, ASPNETFramework: true,
+			Verdict:      fingerprint.VerdictCandidate,
+			ExploitProbe: true,
+			Affected:     true,
+			PocStatus:    "verified",
+			PocOutput:    "iis apppool\\defaultapppool",
+			Detail:       "verified",
+		}},
+	}
+
+	var text bytes.Buffer
+	WriteText(&text, summary, "")
+	got := text.String()
+	if !strings.Contains(got, "affected 1") {
+		t.Fatalf("affected count missing:\n%s", got)
+	}
+	if !strings.Contains(got, "192.0.2.10:80 affected whoami=iis apppool\\defaultapppool") {
+		t.Fatalf("verified account missing from the line:\n%s", got)
+	}
+
+	var raw bytes.Buffer
+	if err := WriteJSON(&raw, summary, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Poc          bool     `json:"poc"`
+		ExploitProbe bool     `json:"exploit_probe"`
+		Affected     []string `json:"affected"`
+		Counts       struct {
+			Affected int `json:"affected"`
+		} `json:"counts"`
+		Results []struct {
+			Affected  bool   `json:"affected"`
+			Poc       string `json:"poc"`
+			PocOutput string `json:"poc_output"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(raw.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if !doc.Poc || !doc.ExploitProbe || doc.Counts.Affected != 1 {
+		t.Fatalf("document: %+v", doc)
+	}
+	if len(doc.Affected) != 1 || doc.Affected[0] != "192.0.2.10:80  affected  whoami=iis apppool\\defaultapppool" {
+		t.Fatalf("affected: %+v", doc.Affected)
+	}
+	if len(doc.Results) != 1 || !doc.Results[0].Affected || doc.Results[0].Poc != "verified" || doc.Results[0].PocOutput != "iis apppool\\defaultapppool" {
+		t.Fatalf("results: %+v", doc.Results)
+	}
+
+	// A failed verification stays out of affected but is still reported.
+	summary.Results[0].Affected = false
+	summary.Results[0].PocStatus = "failed"
+	summary.Results[0].PocOutput = ""
+	summary.Counts.Affected = 0
+	var failed bytes.Buffer
+	if err := WriteJSON(&failed, summary, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(failed.String(), `"affected":`) {
+		t.Fatalf("a failed verification wrote an affected key:\n%s", failed.String())
+	}
+
+	detected, err := WriteDetectionReport(t.TempDir(), scan.Summary{
+		Poc: true,
+		Results: []scan.EndpointResult{{
+			IP: "192.0.2.10", Port: 80, Scheme: "http",
+			Exposures: []string{fingerprint.CVEFramework, fingerprint.CVEIISPath},
+			PocStatus: "verified", PocOutput: "corp\\jdoe",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(detected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "  poc: verified whoami=corp\\jdoe") {
+		t.Fatalf("detection report lost the poc result:\n%s", body)
+	}
 }

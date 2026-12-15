@@ -2,7 +2,9 @@
 
 [Türkçe](README.tr.md)
 
-nemesscan looks for Microsoft IIS and for ASP.NET Framework on IIS. It sends only `GET /`. It does not send an exploit request.
+nemesscan looks for Microsoft IIS and for ASP.NET Framework on IIS. By default it sends only `GET /` and no exploit request.
+
+`--poc enable` adds an opt-in verification for `CVE-2026-142748`: it sends the request chain for that CVE, runs `whoami` on the target, and reads the account name back. A host is listed as `affected` only when a complete account name returns. This is the only command the scanner can run, and it is never sent unless `--poc enable` is on. It changes no data on the target, but it is still an exploit request: use it only on systems you own or are written-authorized to test.
 
 `CVE-2026-142748` is counted when IIS and ASP.NET Framework markers are both present. `CVE-2026-105519` is counted when Microsoft IIS itself is identified. Both counts are exposure candidates, not confirmed findings. Headers do not show whether the 2026-12-08 .NET Framework update or the 2026-12-10 Windows update is installed. `X-AspNet-Version` is the CLR family, not a patch level.
 
@@ -15,7 +17,7 @@ Scan only systems you are allowed to test.
 | CVE-2026-142748 | Microsoft IIS and ASP.NET Framework are both present | .NET Framework security update from 2026-12-08 |
 | CVE-2026-105519 | Microsoft IIS is identified, with or without ASP.NET Framework | Windows security update from 2026-12-10 |
 
-`Microsoft-HTTPAPI` and ASP.NET Core without IIS are not counted. A count is an exposure candidate. The scanner does not mark a host confirmed. `--assume-confirmed` is a test-only switch that counts exposure candidates as confirmed; it does not prove that an update is missing.
+`Microsoft-HTTPAPI` and ASP.NET Core without IIS are not counted. A count is an exposure candidate. The scanner does not mark a host confirmed. `--assume-confirmed` is a test-only switch that counts exposure candidates as confirmed; it does not prove that an update is missing. `affected` is separate: it is filled only by a completed `--poc enable` check.
 
 ## Closing a finding
 
@@ -109,6 +111,7 @@ IPv4 prefixes are walked instead of stored. Every address in a prefix is scanned
 | `--json` | Write the machine-readable report to stdout. |
 | `--open-only` | Kept for compatibility. The text report already omits per-port lines. |
 | `--assume-confirmed` | Count every exposure candidate as confirmed. Test and lab runs only; headers do not prove the update is missing. |
+| `--poc` | `--poc enable` runs the `whoami` verification on exposure candidates and fills `affected`. Any other value is a usage error. Off by default. |
 
 Ports 443 and 8443 try HTTPS first. Other ports try HTTP, then HTTPS. Redirects are not followed. Only `GET /` is sent. Connections are direct. TLS certificate checks are disabled because targets are raw IP addresses.
 
@@ -116,16 +119,20 @@ Ports 443 and 8443 try HTTPS first. Other ports try HTTP, then HTTPS. Redirects 
 
 On a terminal, the summary and the progress stay on one line. The line is updated in place.
 
-A finished scan lists only `confirmed` addresses on the line. This scanner does not confirm either finding, so that list stays empty unless `--assume-confirmed` is set. With that switch every exposure candidate is listed as `confirmed (assumed)`; the marker keeps the result distinguishable from a real confirmation. The line shows separate counts for `CVE-2026-142748` and `CVE-2026-105519`.
+A finished scan lists only `confirmed` addresses on the line. This scanner does not confirm either finding from headers, so that list stays empty unless `--assume-confirmed` is set. With that switch every exposure candidate is listed as `confirmed (assumed)`.
 
-When an exposure candidate is found, its IP, port, CVE ids, and response details are written to `nemesscan-detected-YYYYMMDD-HHMMSS-<pid>.txt`. The absolute path is printed on the next line, under the status line. The file name carries the local timestamp, and the file header repeats it. Those rows are not confirmed findings. With `--assume-confirmed` they are marked `confirmed (assumed)`, and the header says the confirmation is an assumption from that switch.
+The `affected` field and list exist only with `--poc enable`. Without it, neither the line nor the JSON report contains an `affected` value. With it, a host appears as `192.0.2.10:80 affected whoami=<account>` only when the verification returned a complete account name; a failed check stays out of `affected`.
+
+The line shows separate counts for `CVE-2026-142748` and `CVE-2026-105519`.
+
+When an exposure candidate is found, its IP, port, CVE ids, and response details are written to `nemesscan-detected-YYYYMMDD-HHMMSS-<pid>.txt`. The absolute path is printed on the next line, under the status line. The file name carries the local timestamp, and the file header repeats it. Those rows are not confirmed findings. With `--assume-confirmed` they are marked `confirmed (assumed)`, and the header says the confirmation is an assumption from that switch. With `--poc enable` a row also carries `poc: verified whoami=<account>` or the failure reason.
 
 Ctrl+C stops the scan and keeps exposure candidates found so far. Each kept address is labeled `exposure_candidate` and the CVE ids that matched, for example `CVE-2026-142748,CVE-2026-105519`.
 
 - Up to 10 addresses stay on the line.
 - More than 10 are written to `nemesscan-detected-*.txt`, and the path is printed on the next line.
 
-That file is not a list of confirmed findings. If more than 10 hosts were confirmed, that separate list is written to `nemesscan-affected-*.txt`.
+That file is not a list of confirmed findings. With `--poc enable`, if more than 10 hosts were verified, that list is written to `nemesscan-affected-*.txt` with the account name for each host.
 
 `--json` includes every port record for a small scan. For a walked prefix it keeps the counts and the exposure candidates, not every closed port.
 

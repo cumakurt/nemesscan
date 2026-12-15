@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"nemesscan/internal/fingerprint"
+	"nemesscan/internal/poc"
 	"nemesscan/internal/style"
 	"nemesscan/internal/targets"
 	"nemesscan/internal/view"
@@ -28,9 +29,10 @@ const (
 )
 
 // EndpointResult is one IP and port after both scan phases.
-// ExploitProbe stays false: this scanner never sends an exploit request.
-// Confirmed stays false unless --assume-confirmed is set; that flag confirms
-// exposure candidates for test runs without proving the update is missing.
+// Affected is set only when --poc enable verified the host with the fixed
+// whoami check. Confirmed stays false unless --assume-confirmed is set; that
+// flag confirms exposure candidates for test runs without proving the update
+// is missing. ExploitProbe mirrors Affected and is kept for older consumers.
 type EndpointResult struct {
 	IP              string   `json:"ip"`
 	Port            int      `json:"port"`
@@ -48,9 +50,16 @@ type EndpointResult struct {
 	Confirmed       bool     `json:"confirmed"`
 	// AssumedConfirmed is true when Confirmed comes from --assume-confirmed.
 	// The headers alone do not prove the security update is missing.
-	AssumedConfirmed bool   `json:"assumed_confirmed,omitempty"`
-	ExploitProbe     bool   `json:"exploit_probe"`
-	Detail           string `json:"detail"`
+	AssumedConfirmed bool `json:"assumed_confirmed,omitempty"`
+	// Affected is true only for a host the --poc verification reached with
+	// whoami. PocStatus is "verified" or "failed" when the verification ran,
+	// and empty when it was not attempted.
+	Affected     bool   `json:"affected,omitempty"`
+	PocStatus    string `json:"poc,omitempty"`
+	PocOutput    string `json:"poc_output,omitempty"`
+	PocDetail    string `json:"poc_detail,omitempty"`
+	ExploitProbe bool   `json:"exploit_probe"`
+	Detail       string `json:"detail"`
 }
 
 // Counts summarizes a finished or interrupted scan.
@@ -61,6 +70,9 @@ type Counts struct {
 	Candidates int64 `json:"exposure_candidates"`
 	CVE105519  int64 `json:"cve_2026_105519"`
 	Confirmed  int64 `json:"confirmed"`
+	// Affected counts hosts verified by the --poc check. It is omitted from
+	// JSON while --poc is off.
+	Affected int64 `json:"affected,omitempty"`
 }
 
 // Summary is the full scan result.
@@ -77,6 +89,8 @@ type Summary struct {
 	// AssumeConfirmed is true when exposure candidates were counted as
 	// confirmed by --assume-confirmed for a test or lab run.
 	AssumeConfirmed bool `json:"assume_confirmed"`
+	// Poc is true when --poc enable ran the whoami verification.
+	Poc bool `json:"poc"`
 }
 
 // Options controls one scan. Zero timeouts and concurrency are replaced
@@ -92,7 +106,10 @@ type Options struct {
 	// meant for test and lab runs; the headers do not prove that the
 	// security update is missing.
 	AssumeConfirmed bool
-	Status          io.Writer
+	// Poc runs the CVE-2026-142748 whoami verification on exposure
+	// candidates. Off by default; the affected count exists only when set.
+	Poc    bool
+	Status io.Writer
 	// Live redraws one status line. When nil, Run creates a rewriter for Status.
 	Live *style.Rewriter
 }
@@ -128,6 +145,7 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 		Hosts:           hostN,
 		Ports:           append([]int(nil), opt.Ports...),
 		AssumeConfirmed: opt.AssumeConfirmed,
+		Poc:             opt.Poc,
 	}
 	if hostN == 0 || len(opt.Ports) == 0 {
 		summary.FullResults = len(opt.Spans) == 0
@@ -149,7 +167,7 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 
 	results := make([]EndpointResult, len(jobs))
 	var dialed, opened, fingerprinted atomic.Int64
-	var httpN, iisN, candN, iisCVEN, confN atomic.Int64
+	var httpN, iisN, candN, iisCVEN, confN, affN atomic.Int64
 	rw := opt.Live
 	if rw == nil {
 		rw = style.NewRewriter(opt.Status)
@@ -171,7 +189,8 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 			Candidates:      candN.Load(),
 			CVE105519:       iisCVEN.Load(),
 			Confirmed:       confirmed,
-			Affected:        confirmed,
+			Affected:        affN.Load(),
+			Poc:             opt.Poc,
 		})
 	}
 	if rw.Terminal() {
@@ -187,8 +206,8 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 		go func() {
 			defer fpWG.Done()
 			for idx := range ready {
-				results[idx] = fingerprintOpen(ctx, jobs[idx], opt.ConnectTimeout, opt.HTTPTimeout, opt.AssumeConfirmed)
-				tally(results[idx], &httpN, &iisN, &candN, &iisCVEN, &confN)
+				results[idx] = fingerprintOpen(ctx, jobs[idx], opt)
+				tally(results[idx], &httpN, &iisN, &candN, &iisCVEN, &confN, &affN)
 				fingerprinted.Add(1)
 			}
 		}()
@@ -246,7 +265,7 @@ func Run(ctx context.Context, opt Options) (Summary, error) {
 func runStream(ctx context.Context, opt Options, summary Summary) (Summary, error) {
 	jobN := summary.Hosts * int64(len(opt.Ports))
 	var dialed, opened, fingerprinted atomic.Int64
-	var httpN, iisN, candN, iisCVEN, confN atomic.Int64
+	var httpN, iisN, candN, iisCVEN, confN, affN atomic.Int64
 	var mu sync.Mutex
 	kept := make([]EndpointResult, 0)
 
@@ -271,7 +290,8 @@ func runStream(ctx context.Context, opt Options, summary Summary) (Summary, erro
 			Candidates:      candN.Load(),
 			CVE105519:       iisCVEN.Load(),
 			Confirmed:       confirmed,
-			Affected:        confirmed,
+			Affected:        affN.Load(),
+			Poc:             opt.Poc,
 		})
 	}
 	if rw.Terminal() {
@@ -293,8 +313,8 @@ func runStream(ctx context.Context, opt Options, summary Summary) (Summary, erro
 		go func() {
 			defer fpWG.Done()
 			for j := range ready {
-				res := fingerprintOpen(ctx, j, opt.ConnectTimeout, opt.HTTPTimeout, opt.AssumeConfirmed)
-				tally(res, &httpN, &iisN, &candN, &iisCVEN, &confN)
+				res := fingerprintOpen(ctx, j, opt)
+				tally(res, &httpN, &iisN, &candN, &iisCVEN, &confN, &affN)
 				if len(res.Exposures) > 0 || res.Confirmed || res.ExploitProbe {
 					mu.Lock()
 					kept = append(kept, res)
@@ -345,6 +365,7 @@ func runStream(ctx context.Context, opt Options, summary Summary) (Summary, erro
 		Candidates: candN.Load(),
 		CVE105519:  iisCVEN.Load(),
 		Confirmed:  confN.Load(),
+		Affected:   affN.Load(),
 	}
 	summary.Dialed = dialed.Load()
 	summary.Jobs = jobN
@@ -412,7 +433,7 @@ func dial(ctx context.Context, j job, timeout time.Duration) EndpointResult {
 	return res
 }
 
-func fingerprintOpen(ctx context.Context, j job, connectTimeout, httpTimeout time.Duration, assumeConfirmed bool) EndpointResult {
+func fingerprintOpen(ctx context.Context, j job, opt Options) EndpointResult {
 	res := baseResult(j)
 	res.Open = true
 	if ctx.Err() != nil {
@@ -420,7 +441,7 @@ func fingerprintOpen(ctx context.Context, j job, connectTimeout, httpTimeout tim
 		res.Detail = "Scan cancelled before the HTTP fingerprint."
 		return res
 	}
-	got, err := fetch(ctx, j.ip, j.port, connectTimeout, httpTimeout)
+	got, err := fetch(ctx, j.ip, j.port, opt.ConnectTimeout, opt.HTTPTimeout)
 	if err != nil {
 		if ctx.Err() != nil {
 			res.Verdict = VerdictCancelled
@@ -444,8 +465,30 @@ func fingerprintOpen(ctx context.Context, j job, connectTimeout, httpTimeout tim
 	res.Verdict = assessed.Verdict
 	res.Exposures = assessed.Exposures
 	res.Detail = assessed.Detail
-	applyAssumption(&res, assumeConfirmed, assessed.DetailFor(true))
+	applyAssumption(&res, opt.AssumeConfirmed, assessed.DetailFor(true))
+	applyPoc(ctx, &res, opt, assessed)
 	return res
+}
+
+// applyPoc runs the opt-in whoami verification and only then marks the
+// endpoint affected. A failed or skipped verification leaves Affected false,
+// so the affected list is never filled by header evidence alone.
+func applyPoc(ctx context.Context, res *EndpointResult, opt Options, assessed fingerprint.Assessment) {
+	if !opt.Poc || !res.IIS || !res.ASPNETFramework || res.Scheme == "" {
+		return
+	}
+	res.ExploitProbe = true
+	result := poc.Verify(ctx, poc.Site{Scheme: res.Scheme, Host: res.IP, Port: res.Port}, opt.HTTPTimeout)
+	res.PocStatus = "failed"
+	res.PocDetail = result.Reason
+	if result.Verified {
+		res.PocStatus = "verified"
+		res.PocOutput = result.Output
+		res.Affected = true
+		res.Detail = assessed.DetailWithConclusion(
+			"The --poc check ran whoami on this host and received " + result.Output +
+				", so code execution is confirmed on this host. That still does not show which updates are installed.")
+	}
 }
 
 // applyAssumption marks a header exposure as confirmed for test and lab runs.
@@ -472,10 +515,11 @@ func baseResult(j job) EndpointResult {
 func count(results []EndpointResult) Counts {
 	var c Counts
 	for _, res := range results {
-		if res.Confirmed || res.ExploitProbe {
-			// Defensive: the report must not present an accidental confirm flag
-			// as a successful check. Callers still see the raw result.
+		if res.Confirmed {
 			c.Confirmed++
+		}
+		if res.Affected {
+			c.Affected++
 		}
 		if res.Open {
 			c.Open++
@@ -518,7 +562,7 @@ func workerCount(concurrency, jobs int) int {
 	return concurrency
 }
 
-func tally(res EndpointResult, httpN, iisN, candN, iisCVEN, confN *atomic.Int64) {
+func tally(res EndpointResult, httpN, iisN, candN, iisCVEN, confN, affN *atomic.Int64) {
 	if res.Scheme != "" {
 		httpN.Add(1)
 	}
@@ -531,8 +575,11 @@ func tally(res EndpointResult, httpN, iisN, candN, iisCVEN, confN *atomic.Int64)
 	if hasExposure(res, fingerprint.CVEIISPath) {
 		iisCVEN.Add(1)
 	}
-	if res.Confirmed || res.ExploitProbe {
+	if res.Confirmed {
 		confN.Add(1)
+	}
+	if res.Affected {
+		affN.Add(1)
 	}
 }
 

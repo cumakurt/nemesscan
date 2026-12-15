@@ -84,6 +84,11 @@ Those rows are not confirmed findings unless --assume-confirmed is set.
 lab runs. It is off by default and the line marks those hosts as assumed.
 The headers still do not show whether the updates are installed, so the
 result is an assumption, not proof.
+--poc enable runs the CVE-2026-142748 verification chain against exposure
+candidates: it starts whoami on the target and reads the account name back.
+Only a complete account name marks the host affected. Without --poc enable
+the report has no affected value at all. This sends an exploit request; use
+it only on systems you own or are written-authorized to test.
 Use --json for the full per-port records. A walked prefix keeps counts and
 exposure candidates in that report, not every closed port.
 Connections are direct. TLS certificate checks are disabled because targets
@@ -118,6 +123,7 @@ Scan only systems you are allowed to test.
 	asJSON := fs.Bool("json", false, "Write a JSON report to stdout")
 	openOnly := fs.Bool("open-only", false, "Accepted for compatibility; the text report already omits per-port lines")
 	assumeConfirmed := fs.Bool("assume-confirmed", false, "Count every exposure candidate as confirmed (test and lab runs only)")
+	pocMode := fs.String("poc", "", "Set to \"enable\" to run the whoami verification and fill affected")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -152,6 +158,11 @@ Scan only systems you are allowed to test.
 		return Config{}, &usageError{msg: err.Error()}
 	}
 
+	poc, err := parsePoc(*pocMode)
+	if err != nil {
+		return Config{}, &usageError{msg: err.Error()}
+	}
+
 	connectTimeout, err := parseDuration("connect-timeout", *connectRaw, 100*time.Millisecond, 30*time.Second)
 	if err != nil {
 		return Config{}, &usageError{msg: err.Error()}
@@ -175,8 +186,22 @@ Scan only systems you are allowed to test.
 			HTTPTimeout:     httpTimeout,
 			Concurrency:     *concurrency,
 			AssumeConfirmed: *assumeConfirmed,
+			Poc:             poc,
 		},
 	}, nil
+}
+
+// parsePoc accepts only an explicit "enable". Any other value is a usage
+// error, so a typo cannot turn the verification on or off by accident.
+func parsePoc(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return false, nil
+	case "enable", "enabled":
+		return true, nil
+	default:
+		return false, fmt.Errorf("poc must be \"enable\" or empty, got %q", raw)
+	}
 }
 
 func parseDuration(name, raw string, min, max time.Duration) (time.Duration, error) {

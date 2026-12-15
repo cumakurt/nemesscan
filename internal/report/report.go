@@ -32,11 +32,12 @@ type document struct {
 	CVEs            []string              `json:"cves"`
 	ExploitProbe    bool                  `json:"exploit_probe"`
 	AssumeConfirmed bool                  `json:"assume_confirmed"`
+	Poc             bool                  `json:"poc"`
 	Hosts           int64                 `json:"hosts"`
 	FullResults     bool                  `json:"full_results"`
 	Ports           []int                 `json:"ports"`
 	Counts          scan.Counts           `json:"counts"`
-	Affected        []string              `json:"affected"`
+	Affected        []string              `json:"affected,omitempty"`
 	AffectedFile    string                `json:"affected_file,omitempty"`
 	DetectedFile    string                `json:"detected_file,omitempty"`
 	Results         []scan.EndpointResult `json:"results"`
@@ -93,10 +94,11 @@ func DetectionFileLine(w io.Writer, path string) string {
 }
 
 func snapshot(summary scan.Summary, affectedFile string) view.Snapshot {
-	hosts := confirmedHosts(summary)
-	addrs := hosts
+	pocHosts := affectedHosts(summary)
+	confirmed := confirmedHosts(summary)
+	affectedAddrs := pocHosts
 	if affectedFile != "" {
-		addrs = nil
+		affectedAddrs = nil
 	}
 	total := summary.Jobs
 	dialed := summary.Dialed
@@ -119,21 +121,42 @@ func snapshot(summary scan.Summary, affectedFile string) view.Snapshot {
 		Candidates:      summary.Counts.Candidates,
 		CVE105519:       summary.Counts.CVE105519,
 		Confirmed:       summary.Counts.Confirmed,
-		Affected:        int64(len(hosts)),
-		ConfirmedAddrs:  addrs,
+		Affected:        int64(len(pocHosts)),
+		Poc:             summary.Poc,
+		AffectedAddrs:   affectedAddrs,
+		ConfirmedAddrs:  confirmed,
 		AffectedFile:    affectedFile,
 		AssumeConfirmed: summary.AssumeConfirmed,
 	}
 }
 
-// affectedLines lists only endpoints whose finding is confirmed.
+// affectedLines lists the endpoints the --poc whoami check verified.
 func affectedLines(summary scan.Summary) []string {
-	hosts := confirmedHosts(summary)
+	hosts := affectedHosts(summary)
 	lines := make([]string, len(hosts))
-	for i, addr := range hosts {
-		lines[i] = addr + "  " + confirmedLabel(summary.AssumeConfirmed)
+	for i, host := range hosts {
+		lines[i] = host.Addr + "  affected"
+		if host.Output != "" {
+			lines[i] += "  whoami=" + host.Output
+		}
 	}
 	return lines
+}
+
+// affectedHosts returns the PoC-verified endpoints with the whoami output.
+// It is empty unless --poc verified the host.
+func affectedHosts(summary scan.Summary) []view.AffectedHost {
+	hosts := make([]view.AffectedHost, 0)
+	for _, res := range summary.Results {
+		if !res.Affected {
+			continue
+		}
+		hosts = append(hosts, view.AffectedHost{
+			Addr:   net.JoinHostPort(res.IP, strconv.Itoa(res.Port)),
+			Output: res.PocOutput,
+		})
+	}
+	return hosts
 }
 
 // confirmedLabel marks a count as an assumption when --assume-confirmed set it.
@@ -200,6 +223,9 @@ func hostsWhere(summary scan.Summary, keep func(scan.EndpointResult) bool) []str
 // WriteAffectedFile saves the affected IP:port list when it is longer than 10.
 // The returned path is absolute. An empty path means the list was left on screen only.
 func WriteAffectedFile(dir string, summary scan.Summary) (string, error) {
+	if !summary.Poc {
+		return "", nil
+	}
 	lines := affectedLines(summary)
 	if len(lines) <= screenListLimit {
 		return "", nil
@@ -217,11 +243,7 @@ func WriteAffectedFile(dir string, summary scan.Summary) (string, error) {
 		f.Close()
 		return "", fmt.Errorf("write affected list: %w", err)
 	}
-	if summary.AssumeConfirmed {
-		if _, err := fmt.Fprintln(f, "# CVE-2026-142748 confirmed findings (assumed by --assume-confirmed for testing; headers do not prove the update is missing)"); err != nil {
-			return fail(err)
-		}
-	} else if _, err := fmt.Fprintln(f, "# CVE-2026-142748 confirmed findings"); err != nil {
+	if _, err := fmt.Fprintln(f, "# CVE-2026-142748 hosts verified by the whoami check (--poc enable)"); err != nil {
 		return fail(err)
 	}
 	for _, line := range lines {
@@ -318,6 +340,16 @@ func detectionRecords(summary scan.Summary) [][]string {
 		if len(res.Markers) > 0 {
 			lines = append(lines, "  markers: "+strings.Join(res.Markers, "; "))
 		}
+		if res.PocStatus != "" {
+			pocLine := "  poc: " + res.PocStatus
+			if res.PocOutput != "" {
+				pocLine += " whoami=" + res.PocOutput
+			}
+			if res.PocDetail != "" {
+				pocLine += " (" + res.PocDetail + ")"
+			}
+			lines = append(lines, pocLine)
+		}
 		if res.Detail != "" {
 			lines = append(lines, "  detail: "+res.Detail)
 		}
@@ -378,16 +410,28 @@ func writeListFile(dir, prefix, title, note string, lines []string) (string, err
 	return abs, nil
 }
 
+// anyPocProbe is true when at least one endpoint received the --poc request.
+func anyPocProbe(summary scan.Summary) bool {
+	for _, res := range summary.Results {
+		if res.ExploitProbe {
+			return true
+		}
+	}
+	return false
+}
+
 // WriteJSON writes the machine-readable report.
-// exploit_probe is always false.
+// exploit_probe is true only when --poc sent the verification chain.
+// affected is omitted unless --poc verified a host.
 func WriteJSON(w io.Writer, summary scan.Summary, affectedFile, detectedFile string) error {
 	lines := affectedLines(summary)
 	doc := document{
 		Scanner:         name,
 		CVE:             cve,
 		CVEs:            []string{fingerprint.CVEFramework, fingerprint.CVEIISPath},
-		ExploitProbe:    false,
+		ExploitProbe:    anyPocProbe(summary),
 		AssumeConfirmed: summary.AssumeConfirmed,
+		Poc:             summary.Poc,
 		Hosts:           summary.Hosts,
 		Ports:           summary.Ports,
 		Counts:          summary.Counts,

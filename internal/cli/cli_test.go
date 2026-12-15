@@ -103,3 +103,24 @@ func joinPorts(ports []int) string {
 	}
 	return strings.Join(parts, ",")
 }
+
+func TestPocFlag(t *testing.T) {
+	base := []string{"--target", "192.0.2.10"}
+	if cfg, err := Parse(base, io.Discard); err != nil || cfg.Options.Poc {
+		t.Fatalf("poc must be off by default: %+v %v", cfg.Options, err)
+	}
+	for _, value := range []string{"enable", "ENABLE", " enabled "} {
+		cfg, err := Parse(append(base, "--poc", value), io.Discard)
+		if err != nil {
+			t.Fatalf("%q: %v", value, err)
+		}
+		if !cfg.Options.Poc {
+			t.Fatalf("%q did not enable the verification", value)
+		}
+	}
+	for _, value := range []string{"true", "1", "disable", "yes"} {
+		if _, err := Parse(append(base, "--poc", value), io.Discard); !errors.Is(err, ErrUsage) {
+			t.Fatalf("%q should be a usage error, got %v", value, err)
+		}
+	}
+}

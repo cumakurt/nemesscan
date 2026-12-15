@@ -47,19 +47,33 @@ type Assessment struct {
 	// confirmed finding: these headers do not show the installed updates.
 	Exposures []string
 	Detail    string
-	// assumedDetail is Detail with the "not confirmed" conclusion replaced by
-	// the --assume-confirmed wording. It is empty when no exposure was seen.
-	assumedDetail string
+	// detailPrefix and detailSuffix frame the conclusion sentence. They are
+	// empty for a response that showed no exposure.
+	detailPrefix string
+	detailSuffix string
 }
 
 // DetailFor returns the response detail. When assumed is true, it says the
 // exposure is counted as confirmed by --assume-confirmed instead of saying it
 // is not confirmed.
 func (a Assessment) DetailFor(assumed bool) string {
-	if assumed && a.assumedDetail != "" {
-		return a.assumedDetail
+	if assumed && a.detailPrefix != "" {
+		return a.DetailWithConclusion(assumedConclusion(a.Verdict))
 	}
 	return a.Detail
+}
+
+// DetailWithConclusion replaces the conclusion sentence. The --poc check uses
+// it to state that whoami ran on the host instead of only describing headers.
+func (a Assessment) DetailWithConclusion(conclusion string) string {
+	if a.detailPrefix == "" {
+		return a.Detail
+	}
+	detail := a.detailPrefix + conclusion
+	if a.detailSuffix != "" {
+		detail += " " + a.detailSuffix
+	}
+	return detail
 }
 
 // Label is a short product string for the text report.
@@ -159,19 +173,22 @@ func Assess(h http.Header) Assessment {
 	switch {
 	case a.ASPNETFramework:
 		a.Verdict = VerdictCandidate
-		a.Detail, a.assumedDetail = withConclusion(candidatePrefix, candidateSuffix, notConfirmedHost, assumedHost)
+		a.detailPrefix, a.detailSuffix = candidatePrefix, candidateSuffix
 	case serverIsIIS && a.ASPNETCore:
 		a.Verdict = VerdictIISOnly
-		a.Detail, a.assumedDetail = withConclusion(iisCorePrefix, "", notConfirmedFinding, assumedFinding)
+		a.detailPrefix = iisCorePrefix
 	case a.IIS:
 		a.Verdict = VerdictIISOnly
-		a.Detail, a.assumedDetail = withConclusion(iisOnlyPrefix, "", notConfirmedFinding, assumedFinding)
+		a.detailPrefix = iisOnlyPrefix
 	case a.ASPNETCore:
 		a.Verdict = VerdictNotIIS
 		a.Detail = coreOnlyDetail
 	default:
 		a.Verdict = VerdictNotIIS
 		a.Detail = notIISDetail
+	}
+	if a.detailPrefix != "" {
+		a.Detail = withConclusion(a.detailPrefix, a.detailSuffix, notConfirmedConclusion(a.Verdict))
 	}
 	setExposures(&a)
 	return a
@@ -225,16 +242,30 @@ const (
 	assumedFinding      = "This finding is counted as confirmed because --assume-confirmed was set; that is a test assumption, not proof that the security update is missing."
 )
 
-// withConclusion joins a detail prefix, its confirmation conclusion, and an
-// optional suffix. It returns both the normal and the assumed wording.
-func withConclusion(prefix, suffix, notConfirmed, assumed string) (detail, assumedDetail string) {
-	detail = prefix + notConfirmed
-	assumedDetail = prefix + assumed
+// notConfirmedConclusion is the default conclusion for an exposure.
+func notConfirmedConclusion(verdict string) string {
+	if verdict == VerdictCandidate {
+		return notConfirmedHost
+	}
+	return notConfirmedFinding
+}
+
+// assumedConclusion is the sentence used when --assume-confirmed is set.
+func assumedConclusion(verdict string) string {
+	if verdict == VerdictCandidate {
+		return assumedHost
+	}
+	return assumedFinding
+}
+
+// withConclusion builds a detail from its prefix, conclusion, and optional
+// suffix.
+func withConclusion(prefix, suffix, conclusion string) string {
+	detail := prefix + conclusion
 	if suffix != "" {
 		detail += " " + suffix
-		assumedDetail += " " + suffix
 	}
-	return detail, assumedDetail
+	return detail
 }
 
 const notIISDetail = "An HTTP service responded, and Microsoft IIS was not identified. " +
