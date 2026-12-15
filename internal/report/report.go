@@ -157,9 +157,19 @@ func detectedHosts(summary scan.Summary) []string {
 		if len(ids) == 0 {
 			continue
 		}
-		hosts = append(hosts, net.JoinHostPort(res.IP, strconv.Itoa(res.Port))+"  exposure_candidate  "+strings.Join(ids, ","))
+		hosts = append(hosts, net.JoinHostPort(res.IP, strconv.Itoa(res.Port))+"  "+detectionLabel(summary.AssumeConfirmed, res)+"  "+strings.Join(ids, ","))
 	}
 	return hosts
+}
+
+// detectionLabel names the row in a detection list. A host that
+// --assume-confirmed counted as confirmed keeps that marker there too, so the
+// file does not contradict the status line.
+func detectionLabel(assumed bool, res scan.EndpointResult) string {
+	if assumed && res.Confirmed {
+		return confirmedLabel(true)
+	}
+	return "exposure_candidate"
 }
 
 func exposureIDs(res scan.EndpointResult) []string {
@@ -253,9 +263,13 @@ func WriteDetectionReport(dir string, summary scan.Summary) (string, error) {
 	}
 	header := []string{
 		"# CVE-2026-142748 and CVE-2026-105519 exposure candidates",
-		"# These are not confirmed findings.",
-		"# written: " + written.Format(time.RFC3339),
 	}
+	if summary.AssumeConfirmed {
+		header = append(header, "# Rows marked confirmed (assumed) were counted by --assume-confirmed for testing; headers do not prove the update is missing.")
+	} else {
+		header = append(header, "# These are not confirmed findings.")
+	}
+	header = append(header, "# written: "+written.Format(time.RFC3339))
 	for _, line := range header {
 		if _, err := fmt.Fprintln(f, line); err != nil {
 			return fail(err)
@@ -288,7 +302,7 @@ func detectionRecords(summary scan.Summary) [][]string {
 		if len(ids) == 0 {
 			continue
 		}
-		lines := []string{net.JoinHostPort(res.IP, strconv.Itoa(res.Port)) + "  exposure_candidate  " + strings.Join(ids, ",")}
+		lines := []string{net.JoinHostPort(res.IP, strconv.Itoa(res.Port)) + "  " + detectionLabel(summary.AssumeConfirmed, res) + "  " + strings.Join(ids, ",")}
 		if res.Scheme != "" {
 			lines = append(lines, "  scheme: "+res.Scheme)
 		}
@@ -320,7 +334,11 @@ func WriteDetectedFile(dir string, summary scan.Summary) (string, error) {
 	if len(lines) <= screenListLimit {
 		return "", nil
 	}
-	return writeListFile(dir, "nemesscan-detected", "# CVE-2026-142748 and CVE-2026-105519 exposure candidates", "# Found before the scan was cancelled. These are not confirmed findings.", lines)
+	note := "# Found before the scan was cancelled. These are not confirmed findings."
+	if summary.AssumeConfirmed {
+		note = "# Found before the scan was cancelled. Rows marked confirmed (assumed) were counted by --assume-confirmed for testing; headers do not prove the update is missing."
+	}
+	return writeListFile(dir, "nemesscan-detected", "# CVE-2026-142748 and CVE-2026-105519 exposure candidates", note, lines)
 }
 
 func writeListFile(dir, prefix, title, note string, lines []string) (string, error) {

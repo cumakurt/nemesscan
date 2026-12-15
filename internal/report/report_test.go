@@ -143,6 +143,7 @@ func TestAssumeConfirmedIsMarkedInEveryReport(t *testing.T) {
 	for i := 0; i < 11; i++ {
 		many.Results = append(many.Results, scan.EndpointResult{
 			IP: "192.0.2." + itoa(i+1), Port: 80, Confirmed: true, AssumedConfirmed: true,
+			Verdict: fingerprint.VerdictCandidate,
 		})
 	}
 	path, err := WriteAffectedFile(t.TempDir(), many)
@@ -162,6 +163,34 @@ func TestAssumeConfirmedIsMarkedInEveryReport(t *testing.T) {
 	}
 	if !strings.Contains(got, "192.0.2.1:80  confirmed (assumed)") {
 		t.Fatalf("affected line did not mark the assumption:\n%s", got)
+	}
+
+	detected, err := WriteDetectionReport(t.TempDir(), summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detectedBody, err := os.ReadFile(detected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detectedText := string(detectedBody)
+	if !strings.Contains(detectedText, "192.0.2.10:443  confirmed (assumed)") {
+		t.Fatalf("detection report still calls the host a candidate:\n%s", detectedText)
+	}
+	if !strings.Contains(detectedText, "assume-confirmed") {
+		t.Fatalf("detection report header did not mark the assumption:\n%s", detectedText)
+	}
+
+	cancelled, err := WriteDetectedFile(t.TempDir(), many)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelledBody, err := os.ReadFile(cancelled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cancelledBody), "192.0.2.1:80  confirmed (assumed)") {
+		t.Fatalf("cancel list still calls the host a candidate:\n%s", cancelledBody)
 	}
 }
 

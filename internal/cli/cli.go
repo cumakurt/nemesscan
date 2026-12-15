@@ -72,13 +72,14 @@ Connect and fingerprint run at the same time. --concurrency is the worker
 count for each of those pools (default 256). Counts and progress stay on
 one line while the scan runs. Exposure candidates are written, with IP
 details, to nemesscan-detected-YYYYMMDD-HHMMSS-<pid>.txt and the next line
-shows that path. Those rows are not confirmed findings. The line lists confirmed
+shows that path. Those rows are not confirmed findings, unless
+--assume-confirmed marks them as assumed. The line lists confirmed
 hosts. When more than 10 hosts are confirmed, the list is written to
 nemesscan-affected-*.txt and the line shows the file path.
 Ctrl+C stops the scan and keeps exposure candidates found so far.
 Up to 10 stay on the line. More than 10 are written to
 nemesscan-detected-*.txt and the path is printed on the next line.
-Those rows are not confirmed findings.
+Those rows are not confirmed findings unless --assume-confirmed is set.
 --assume-confirmed counts every exposure candidate as confirmed for test or
 lab runs. It is off by default and the line marks those hosts as assumed.
 The headers still do not show whether the updates are installed, so the
