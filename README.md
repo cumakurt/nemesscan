@@ -165,6 +165,7 @@ Run it from this directory as `./nemesscan`, or add the directory to `PATH`.
 ./nemesscan --target 192.0.2.10 --port 8080-8082 --json
 ./nemesscan --target 192.0.2.10 --poc enable
 ./nemesscan --target 192.0.2.10 --poc enable --cmd "whoami /all"
+./nemesscan --target 192.0.2.0/24 --fresh
 ```
 
 A target is an IP address, a CIDR prefix, or a file of those. A file has one target per line. Blank lines and lines starting with `#` are ignored. Hostnames are rejected.
@@ -175,9 +176,17 @@ IPv4 prefixes are walked instead of stored. Every address in a prefix is scanned
 
 While a scan runs, it saves its progress to `.nemesscan-state-<id>.json` in the current directory. The id is a short hash of the targets, ports, and the options that change results — `--assume-confirmed`, `--poc`, `--cmd`, `--base-path`, `--dots`, `--max-segment`, and the landing list. Timeouts and `--concurrency` are not part of the id, so tuning them keeps the progress.
 
-If the scan is stopped with Ctrl+C, terminated, or crashes, run the same command again. It prints `resuming: N/M jobs already done`, skips the endpoints that finished, and continues with the rest. Detections, counts, and `affected` results from before the stop are kept and appear in the final report and files.
+If the scan is stopped with Ctrl+C, terminated, or crashes, run the same command again. It prints a line like this on stderr and continues:
 
-When a scan finishes, the state file is removed and the next run starts fresh. `--fresh` removes the saved state and starts over at any time. A scan with different targets or result-shaping flags uses a different state file, so it starts its own scan; old unfinished state files are not deleted automatically, remove `.nemesscan-state-*.json` when you no longer need them. Do not run two scans with the same arguments at the same time: both would write the same state file.
+```text
+resuming: 5/6 jobs already done
+```
+
+The endpoints that finished are skipped, and the rest are scanned. Detections, counts, and `affected` results from before the stop are kept and appear in the final report and files. The stop still exits with 130, and the state file is kept for the next run.
+
+If the saved file is corrupt or from another version, the scanner prints a warning and starts from the beginning instead of using it.
+
+When a scan finishes, the state file is removed and the next run starts fresh. `--fresh` removes the saved state and starts over at any time; it also clears a state file left by an abandoned scan so the next run does not resume it. A scan with different targets or result-shaping flags uses a different state file, so it starts its own scan; old unfinished state files are not deleted automatically, remove `.nemesscan-state-*.json` when you no longer need them. Do not run two scans with the same arguments at the same time: both would write the same state file.
 
 The state file can contain target addresses, account names, and command output, and is created with owner-only permissions. Delete it if the scan is abandoned and the data should not remain on disk.
 

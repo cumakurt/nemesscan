@@ -165,6 +165,7 @@ Programı bu dizinden `./nemesscan` olarak çalıştırın veya dizini `PATH` de
 ./nemesscan --target 192.0.2.10 --port 8080-8082 --json
 ./nemesscan --target 192.0.2.10 --poc enable
 ./nemesscan --target 192.0.2.10 --poc enable --cmd "whoami /all"
+./nemesscan --target 192.0.2.0/24 --fresh
 ```
 
 Hedef bir IP adresi, CIDR öneki veya bunları içeren bir dosyadır. Dosyada satır başına bir hedef yazılır. Boş satırlar ve `#` ile başlayan satırlar yok sayılır. Ana makine adı kabul edilmez.
@@ -175,9 +176,17 @@ IPv4 önekleri bellekte tek tek açılmaz. Adresler taranırken sırayla dolaş�
 
 Tarama çalışırken ilerlemesini geçerli dizindeki `.nemesscan-state-<id>.json` dosyasına kaydeder. `id`, hedeflerin, portların ve sonucu değiştiren seçeneklerin — `--assume-confirmed`, `--poc`, `--cmd`, `--base-path`, `--dots`, `--max-segment` ve iniş listesi — kısa bir hash'idir. Zaman aşımları ve `--concurrency` bu kimliğe girmez; değiştirmeleri ilerlemeyi kaybettirmez.
 
-Tarama Ctrl+C ile durdurulur, sonlandırılır veya çökerse aynı komutu yeniden çalıştırın. `resuming: N/M jobs already done` satırını yazdırır, biten uçları atlar ve kalanlarla devam eder. Durdurmadan önceki tespitler, sayımlar ve `affected` sonuçları korunur ve nihai rapor ile dosyalara dahil edilir.
+Tarama Ctrl+C ile durdurulur, sonlandırılır veya çökerse aynı komutu yeniden çalıştırın. Stderr'e aşağıdaki gibi bir satır yazdırır ve devam eder:
 
-Tarama bitince durum dosyası silinir ve sonraki koşu baştan başlar. `--fresh` kaydedilmiş durumu silip her an sıfırdan başlar. Farklı hedef veya sonucu değiştiren seçeneklerle yapılan tarama farklı durum dosyası kullanır ve kendi taramasına başlar; eski yarım kalmış durum dosyaları otomatik silinmez, artık gerekmediğinde `.nemesscan-state-*.json` dosyalarını silin. Aynı argümanlarla iki taramayı eşzamanlı çalıştırmayın: ikisi aynı durum dosyasına yazar.
+```text
+resuming: 5/6 jobs already done
+```
+
+Biten uçlar atlanır, kalanlar taranır. Durdurmadan önceki tespitler, sayımlar ve `affected` sonuçları korunur ve nihai rapor ile dosyalara dahil edilir. Durdurma yine 130 ile çıkar ve durum dosyası sonraki koşu için saklanır.
+
+Kaydedilmiş dosya bozuk veya başka bir sürümden ise tarayıcı uyarı yazdırır ve dosyayı kullanmak yerine baştan başlar.
+
+Tarama bitince durum dosyası silinir ve sonraki koşu baştan başlar. `--fresh` kaydedilmiş durumu silip her an sıfırdan başlar; terk edilmiş bir taramadan kalan durum dosyasını da siler, böylece sonraki koşu ona devam etmez. Farklı hedef veya sonucu değiştiren seçeneklerle yapılan tarama farklı durum dosyası kullanır ve kendi taramasına başlar; eski yarım kalmış durum dosyaları otomatik silinmez, artık gerekmediğinde `.nemesscan-state-*.json` dosyalarını silin. Aynı argümanlarla iki taramayı eşzamanlı çalıştırmayın: ikisi aynı durum dosyasına yazar.
 
 Durum dosyası hedef adresleri, hesap adları ve komut çıktısı içerebilir ve yalnızca sahibinin erişebileceği izinlerle oluşturulur. Tarama terk edilirse ve veriler diskte kalmamalıysa dosyayı silin.
 
