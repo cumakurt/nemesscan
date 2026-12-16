@@ -33,6 +33,7 @@ func (e *usageError) Unwrap() error { return ErrUsage }
 type Config struct {
 	Options  scan.Options
 	JSON     bool
+	JSONL    bool
 	OpenOnly bool
 	// Fresh discards saved progress for this scan instead of resuming it.
 	Fresh bool
@@ -110,17 +111,23 @@ exposure candidates in that report, not every closed port.
 Connections are direct. TLS certificate checks are disabled because targets
 are raw IP addresses; by default only a public GET / is sent.
 
---poc enable runs the CVE-2026-142748 chain on each endpoint that looks like
-IIS with ASP.NET Framework. Without --cmd it runs whoami and marks the host
-affected only when a complete account name comes back. --cmd replaces whoami
-with another command and prints its stdout and stderr per host. The landing
-page is an ASP.NET page in WinSxS whose directory name depends on the .NET
-Framework build, so the embedded list covers .NET 2.0 through 4.8.1 on
-Windows 7 through 11 and ARM64; --winsxs or --winsxs-file replaces it. A deep
-webroot needs more --dots, a raised UrlSegmentMaxLength needs --max-segment,
-and a child application needs --base-path. Without --poc enable the report has
-no affected value and no command is sent. This sends an exploit request; use
-it only on systems you own or are written-authorized to test.
+--poc enable runs CVE-specific checks automatically on detected exposure
+candidates. For CVE-2026-142748 (IIS + ASP.NET Framework) it runs the request
+chain: without --cmd it runs whoami and marks the host affected only when a
+complete account name comes back, and --cmd replaces whoami with another
+command and prints its stdout and stderr per host. For CVE-2026-105519 (any
+IIS exposure candidate) it runs the protected-source disclosure probe against
+web.config and marks the host affected only when the crafted request returns
+disclosed ASP.NET configuration content. When both apply, 142748 is tried
+first and 105519 is attempted automatically if 142748 does not confirm. The
+CVE-2026-142748 landing page is an ASP.NET page in WinSxS whose directory name
+depends on the .NET Framework build, so the embedded list covers .NET 2.0
+through 4.8.1 on Windows 7 through 11 and ARM64; --winsxs or --winsxs-file
+replaces it. A deep webroot needs more --dots, a raised UrlSegmentMaxLength
+needs --max-segment, and a child application needs --base-path. Without --poc
+enable the report has no affected value and no exploit/disclosure probe is
+sent. This sends exploit/probe requests; use it only on systems you own or are
+written-authorized to test.
 
 Scan only systems for which you hold prior written authorization. The full
 legal notice is in README.md: responsibility for the use, for every command
@@ -152,10 +159,11 @@ the author.
 	httpRaw := fs.String("timeout", "5s", "HTTP request timeout, fingerprint and poc (100ms to 60s)")
 	concurrency := fs.Int("concurrency", 256, "Workers for connect and for fingerprint (1-512 each)")
 	asJSON := fs.Bool("json", false, "Write a JSON report to stdout")
+	asJSONL := fs.Bool("jsonl", false, "Write one JSON object per result line to stdout")
 	openOnly := fs.Bool("open-only", false, "Accepted for compatibility; the text report already omits per-port lines")
 	assumeConfirmed := fs.Bool("assume-confirmed", false, "Count every exposure candidate as confirmed (test and lab runs only)")
 	fresh := fs.Bool("fresh", false, "Ignore saved progress and start the scan from the beginning")
-	pocMode := fs.String("poc", "", "Set to \"enable\" to run the whoami verification and fill affected")
+	pocMode := fs.String("poc", "", "PoC mode: enable|disable|all|none or comma list (142748,105519)")
 	pocCommand := fs.String("cmd", "", "Command to run on each matching host (needs --poc enable); empty runs whoami")
 	var winsxsSpecs []string
 	fs.Func("winsxs", "WinSxS landing directory or page path (repeatable); replaces the embedded list", func(s string) error {
@@ -167,6 +175,17 @@ the author.
 	dots := fs.Int("dots", 8, `"..." traversal segments (raise it for a deep webroot)`)
 	maxSegment := fs.Int("max-segment", 260, "http.sys UrlSegmentMaxLength (raise it if the target changed that registry value)")
 	readRetries := fs.Int("read-retries", 3, "PoC read-back attempts per landing page (1-10)")
+	var poc105519Files []string
+	fs.Func("poc-105519-file", "Protected file to probe for CVE-2026-105519 (repeatable, default web.config)", func(s string) error {
+		poc105519Files = append(poc105519Files, s)
+		return nil
+	})
+	poc105519SHA256 := fs.String("poc-105519-sha256", "", "Expected SHA-256 of the protected file for strict CVE-2026-105519 confirmation")
+	poc105519ViewStatePage := fs.String("poc-105519-viewstate-page", "", "Optional ASP.NET page path for safe legacy ViewState MAC preflight (no payload)")
+	poc105519RCE := fs.Bool("poc-105519-rce", false, "Send signed ViewState payload after a passed preflight (requires --poc-105519-viewstate-page and --poc-105519-exe; execution must be verified by side effect)")
+	poc105519Exe := fs.String("poc-105519-exe", "", "Executable for --poc-105519-rce (explicit authorized testing only)")
+	poc105519Args := fs.String("poc-105519-args", "", "Arguments for --poc-105519-rce")
+	auditLog := fs.String("audit-log", "", "Append JSONL audit records for PoC actions to this file")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -205,13 +224,13 @@ the author.
 		return Config{}, err
 	}
 
-	pocOn, err := parsePoc(*pocMode)
+	pocOn, poc142748, poc105519, err := parsePoc(*pocMode)
 	if err != nil {
 		return Config{}, &usageError{msg: err.Error()}
 	}
 	command := strings.TrimSpace(*pocCommand)
-	if command != "" && !pocOn {
-		return Config{}, &usageError{msg: "--cmd requires --poc enable"}
+	if command != "" && !poc142748 {
+		return Config{}, &usageError{msg: "--cmd requires CVE-2026-142748 PoC to be enabled (--poc enable/142748/all)"}
 	}
 	if *dots < 1 || *dots > 64 {
 		return Config{}, &usageError{msg: "dots must be between 1 and 64"}
@@ -225,6 +244,18 @@ the author.
 	pocConfig, err := buildPocConfig(winsxsSpecs, strings.TrimSpace(*winsxsFile), strings.TrimSpace(*basePath), *dots, *maxSegment, *readRetries)
 	if err != nil {
 		return Config{}, &usageError{msg: err.Error()}
+	}
+	if *poc105519RCE && !poc105519 {
+		return Config{}, &usageError{msg: "--poc-105519-rce requires CVE-2026-105519 PoC to be enabled"}
+	}
+	if *poc105519RCE && strings.TrimSpace(*poc105519ViewStatePage) == "" {
+		return Config{}, &usageError{msg: "--poc-105519-rce requires --poc-105519-viewstate-page"}
+	}
+	if *poc105519RCE && strings.TrimSpace(*poc105519Exe) == "" {
+		return Config{}, &usageError{msg: "--poc-105519-rce requires --poc-105519-exe"}
+	}
+	if strings.TrimSpace(*poc105519SHA256) != "" && len(strings.TrimSpace(*poc105519SHA256)) != 64 {
+		return Config{}, &usageError{msg: "--poc-105519-sha256 must be 64 hex characters"}
 	}
 
 	connectTimeout, err := parseDuration("connect-timeout", *connectRaw, 100*time.Millisecond, 30*time.Second)
@@ -241,6 +272,7 @@ the author.
 
 	return Config{
 		JSON:     *asJSON,
+		JSONL:    *asJSONL,
 		OpenOnly: *openOnly,
 		Fresh:    *fresh,
 		Options: scan.Options{
@@ -253,8 +285,19 @@ the author.
 			Concurrency:     *concurrency,
 			AssumeConfirmed: *assumeConfirmed,
 			Poc:             pocOn,
+			Poc142748:       poc142748,
+			Poc105519:       poc105519,
 			PocCommand:      command,
 			PocConfig:       pocConfig,
+			Poc105519Config: poc.Options105519{
+				Files:          poc105519Files,
+				ExpectedSHA256: strings.TrimSpace(*poc105519SHA256),
+				ViewStatePage:  strings.TrimSpace(*poc105519ViewStatePage),
+				RCE:            *poc105519RCE,
+				Exe:            strings.TrimSpace(*poc105519Exe),
+				Args:           *poc105519Args,
+			},
+			AuditLog: strings.TrimSpace(*auditLog),
 		},
 	}, nil
 }
@@ -313,17 +356,43 @@ func buildPocConfig(explicit []string, file, basePath string, dots, maxSegment, 
 	return cfg, nil
 }
 
-// parsePoc accepts only an explicit "enable". Any other value is a usage
-// error, so a typo cannot turn the verification on or off by accident.
-func parsePoc(raw string) (bool, error) {
-	switch raw {
-	case "":
-		return false, nil
-	case "enable":
-		return true, nil
-	default:
-		return false, fmt.Errorf("poc must be \"enable\" or empty, got %q", raw)
+// parsePoc accepts explicit PoC selectors. "enable" enables all built-in PoCs
+// for backward compatibility. Ambiguous values remain errors.
+func parsePoc(raw string) (enabled bool, cve142748 bool, cve105519 bool, err error) {
+	if raw == "" {
+		return false, false, false, nil
 	}
+	// Preserve strict legacy behavior for the old single "enable" value.
+	if raw == "enable" {
+		return true, true, true, nil
+	}
+	s := strings.TrimSpace(strings.ToLower(raw))
+	switch s {
+	case "all":
+		return true, true, true, nil
+	case "none":
+		return false, false, false, nil
+	}
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		switch part {
+		case "all":
+			cve142748, cve105519 = true, true
+		case "142748", "cve-2026-142748", "cve2026142748":
+			cve142748 = true
+		case "105519", "cve-2026-105519", "cve2026105519":
+			cve105519 = true
+		case "none":
+			// explicit no-op selector
+		default:
+			return false, false, false, fmt.Errorf("unknown --poc value %q (use enable, all, none, 142748, 105519)", raw)
+		}
+	}
+	enabled = cve142748 || cve105519
+	if !enabled {
+		return false, false, false, fmt.Errorf("no PoC selected in %q", raw)
+	}
+	return enabled, cve142748, cve105519, nil
 }
 
 func parseDuration(name, raw string, min, max time.Duration) (time.Duration, error) {

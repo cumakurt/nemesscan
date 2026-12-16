@@ -126,15 +126,22 @@ type Options struct {
 	// meant for test and lab runs; the headers do not prove that the
 	// security update is missing.
 	AssumeConfirmed bool
-	// Poc runs the CVE-2026-142748 verification on exposure candidates. Off by
-	// default; the affected count exists only when set.
+	// Poc enables PoC checks. Off by default; the affected count exists only when set.
 	Poc bool
+	// Poc142748 enables the CVE-2026-142748 RCE verification.
+	Poc142748 bool
+	// Poc105519 enables the CVE-2026-105519 disclosure/preflight probe.
+	Poc105519 bool
 	// PocCommand replaces the fixed whoami verification command. It runs on
 	// the same chain and needs an authorized target. Empty means whoami.
 	PocCommand string
 	// PocConfig holds the target assumptions: base path, traversal depth,
 	// segment limit, landing list, and read-back retry.
 	PocConfig poc.Config
+	// Poc105519 holds CVE-2026-105519 probe options.
+	Poc105519Config poc.Options105519
+	// AuditLog appends JSON lines for PoC actions when set.
+	AuditLog string
 	// StateFile is the path of the resumable progress file. Empty disables
 	// saving progress.
 	StateFile string
@@ -601,13 +608,69 @@ func fingerprintOpen(ctx context.Context, j job, opt Options) EndpointResult {
 	return res
 }
 
-// applyPoc runs the opt-in whoami verification and only then marks the
-// endpoint affected. A failed or skipped verification leaves Affected false,
-// so the affected list is never filled by header evidence alone.
+// applyPoc runs the opt-in PoC check and only then marks the endpoint
+// affected. A failed or skipped verification leaves Affected false, so the
+// affected list is never filled by header evidence alone.
+//
+// CVE-2026-142748 (IIS + ASP.NET Framework) uses the RCE chain verification.
+// CVE-2026-105519 (IIS) uses the protected-source disclosure probe. When both
+// exposures apply, 142748 is tried first and 105519 is attempted automatically
+// if 142748 does not confirm the host.
 func applyPoc(ctx context.Context, res *EndpointResult, opt Options, assessed fingerprint.Assessment, serverName string) {
-	if !opt.Poc || !res.IIS || !res.ASPNETFramework || res.Scheme == "" {
+	if !opt.Poc || !res.IIS || res.Scheme == "" {
 		return
 	}
+	poc142748 := opt.Poc142748
+	poc105519 := opt.Poc105519
+	// Backward compat: old callers only set Poc.
+	if opt.Poc && !opt.Poc142748 && !opt.Poc105519 {
+		poc142748 = true
+		poc105519 = true
+	}
+
+	if res.ASPNETFramework && poc142748 {
+		applyPoc142748(ctx, res, opt, assessed, serverName)
+		if res.Affected || !poc105519 || !hasExposure(*res, fingerprint.CVEIISPath) {
+			return
+		}
+		// Keep 142748 diagnostics, but still try the 105519 disclosure probe
+		// automatically so a 105519 finding is not left untested.
+		prevCommand := res.PocCommand
+		prevStatus := res.PocStatus
+		prevDetail := res.PocDetail
+		prevOutput := res.PocOutput
+		prevStderr := res.PocStderr
+		applyPoc105519(ctx, res, opt, assessed, serverName)
+		if !res.Affected {
+			res.PocCommand = prevCommand
+			res.PocStatus = prevStatus
+			res.PocOutput = prevOutput
+			res.PocStderr = prevStderr
+			res.PocDetail = joinPocDetails(prevDetail, "CVE-2026-105519: "+res.PocDetail)
+		} else {
+			res.PocDetail = joinPocDetails("CVE-2026-142748: "+prevDetail, "CVE-2026-105519: "+res.PocDetail)
+		}
+		return
+	}
+
+	if poc105519 && hasExposure(*res, fingerprint.CVEIISPath) {
+		applyPoc105519(ctx, res, opt, assessed, serverName)
+	}
+}
+
+func joinPocDetails(parts ...string) string {
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		out = append(out, p)
+	}
+	return strings.Join(out, " | ")
+}
+
+func applyPoc142748(ctx context.Context, res *EndpointResult, opt Options, assessed fingerprint.Assessment, serverName string) {
 	res.ExploitProbe = true
 	site := poc.Site{Scheme: res.Scheme, Host: res.IP, Port: res.Port, Name: serverName}
 	command := strings.TrimSpace(opt.PocCommand)
@@ -629,6 +692,7 @@ func applyPoc(ctx context.Context, res *EndpointResult, opt Options, assessed fi
 				"The --poc check ran whoami on this host and received " + result.Stdout +
 					", so code execution is confirmed on this host. That still does not show which updates are installed.")
 		}
+		writeAudit(opt.AuditLog, auditRecord{Target: net.JoinHostPort(res.IP, strconv.Itoa(res.Port)), CVE: fingerprint.CVEFramework, Action: res.PocCommand, Status: res.PocStatus, Detail: res.PocDetail})
 		return
 	}
 
@@ -642,6 +706,40 @@ func applyPoc(ctx context.Context, res *EndpointResult, opt Options, assessed fi
 		res.Detail = assessed.DetailWithConclusion(
 			"The --poc check ran the requested command on this host and read the output back, so code execution is confirmed on this host. That still does not show which updates are installed.")
 	}
+	writeAudit(opt.AuditLog, auditRecord{Target: net.JoinHostPort(res.IP, strconv.Itoa(res.Port)), CVE: fingerprint.CVEFramework, Action: res.PocCommand, Status: res.PocStatus, Detail: res.PocDetail})
+}
+
+func applyPoc105519(ctx context.Context, res *EndpointResult, opt Options, assessed fingerprint.Assessment, serverName string) {
+	res.ExploitProbe = true
+	site := poc.Site{Scheme: res.Scheme, Host: res.IP, Port: res.Port, Name: serverName}
+	cfg := opt.Poc105519Config
+	if len(cfg.Files) == 0 {
+		cfg.Files = []string{poc.Default105519File}
+	}
+	res.PocCommand = "CVE-2026-105519 disclosure probe (" + strings.Join(cfg.Files, ",") + ")"
+	res.PocStatus = "failed"
+
+	result := poc.Verify105519WithOptions(ctx, site, opt.HTTPTimeout, cfg)
+	res.PocDetail = result.Detail
+	if result.Verified || result.PreflightPassed || result.RCEDelivered {
+		res.PocStatus = "verified"
+		res.Affected = true
+		if result.Evidence.BodySHA256 != "" {
+			res.PocOutput = result.Evidence.File + " disclosed (sha256=" + result.Evidence.BodySHA256 + ")"
+		} else {
+			res.PocOutput = result.Detail
+		}
+		detail := "The --poc check used the CVE-2026-105519 path-equivalence request and confirmed source disclosure (" + result.Detail + ")."
+		if result.PreflightPassed {
+			detail += " Legacy ViewState MAC preflight passed (safe check, no gadget payload required)."
+		}
+		if result.RCEDelivered {
+			detail += " A signed ViewState payload was delivered; command execution is unconfirmed until the side effect is observed."
+		}
+		detail += " That still does not show which Windows update is installed."
+		res.Detail = assessed.DetailWithConclusion(detail)
+	}
+	writeAudit(opt.AuditLog, auditRecord{Target: net.JoinHostPort(res.IP, strconv.Itoa(res.Port)), CVE: fingerprint.CVEIISPath, Action: res.PocCommand, Status: res.PocStatus, Detail: res.PocDetail, Evidence: result.Evidence})
 }
 
 // applyAssumption marks a header exposure as confirmed for test and lab runs.

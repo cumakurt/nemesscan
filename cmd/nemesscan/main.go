@@ -102,13 +102,16 @@ func run(args []string) int {
 	if live.Terminal() {
 		statusErr = writeStatus(os.Stderr, true)
 	}
-	if cfg.JSON {
+	switch {
+	case cfg.JSON:
 		writeErr = report.WriteJSON(os.Stdout, summary, report.JSONOptions{
 			Cancelled:    cancelled,
 			AffectedFile: affectedFile,
 			DetectedFile: detectedFile,
 		})
-	} else {
+	case cfg.JSONL:
+		writeErr = report.WriteJSONL(os.Stdout, summary)
+	default:
 		if !interactive {
 			writeErr = writeStatus(os.Stdout, false)
 		}
